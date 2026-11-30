@@ -645,6 +645,7 @@
             <option value="2026">2026 (2569)</option>
             <option value="2027">2027 (2570)</option>
             <option value="2025">2025 (2568)</option>
+            <option value="all">ทุกปี (All Years)</option>
           </select>
 
           <!-- Config Button -->
@@ -673,12 +674,12 @@
           <div class="kpi-card expense">
             <span class="kpi-title">รายจ่ายรวม (Expense)</span>
             <div id="kpiExpense" class="kpi-value">฿0.00</div>
-            <span class="kpi-sub">ซ่อมบำรุง, น้ำ-ไฟ, ค่าสอน, เสื่อมราคา</span>
+            <span id="kpiExpenseSub" class="kpi-sub">ซ่อมบำรุง, น้ำ-ไฟ, ค่าสอน</span>
           </div>
           <div class="kpi-card profit">
             <span class="kpi-title">กำไรสุทธิ (Net Profit)</span>
             <div id="kpiProfit" class="kpi-value">฿0.00</div>
-            <span class="kpi-sub">ก่อนหักภาษีเงินได้นิติบุคคล</span>
+            <span id="kpiProfitSub" class="kpi-sub">ก่อนหักภาษีเงินได้นิติบุคคล</span>
           </div>
           <div class="kpi-card cash">
             <span class="kpi-title">เงินสดและธนาคาร (Cash & Bank)</span>
@@ -1854,19 +1855,56 @@
         return CHART_OF_ACCOUNTS[rawCat];
       }
 
-      // Legacy category mapping
-      const legacyMap = {
+      // Category mapping for English & Thai categories from app.js and legacy formats
+      const normCat = rawCat.toLowerCase();
+      const categoryMap = {
+        // Income categories
+        "court rental": "4101",
         "court_rental": "4101",
+        "ค่าเช่าสนาม": "4101",
+        "coach fee": "4102",
         "coaching_fee": "4102",
+        "ค่าสอน": "4102",
+        "equipment shop": "4103",
+        "cafe / snacks": "4103",
+        "cafe": "4103",
+        "ร้านค้า": "4103",
+        "event / tournament": "4104",
+        "venue rental": (tx.type === 'income' ? "4104" : "5110"),
+        "ค่าเช่าสถานที่": (tx.type === 'income' ? "4104" : "5110"),
+        "other income": "4105",
+        "other_income": "4105",
+        "รายได้อื่นๆ": "4105",
+
+        // Expense categories
         "maintenance": "5101",
+        "court maintenance": "5101",
+        "ซ่อมบำรุง": "5101",
+        "utilities (electricity/water)": "5102",
+        "utilities": "5102",
         "utility": "5102",
-        "coach_compensation": "5103",
+        "ค่าน้ำค่าไฟ": "5102",
+        "coach payout": "5103",
+        "coach compensation": "5103",
+        "ส่วนแบ่งโค้ช": "5103",
+        "ค่าโค้ช": "5103",
+        "staff salaries": "5104",
+        "salary": "5104",
+        "เงินเดือน": "5104",
+        "employer sso": "5105",
+        "equipment purchase": "5106",
         "supplies": "5106",
-        "other": (tx.type === 'income' ? "4105" : "5110")
+        "ซื้ออุปกรณ์": "5106",
+        "depreciation": "5107",
+        "bank fees": "5108",
+        "loan interest": "5109",
+        "other expense": "5110",
+        "other": (tx.type === 'income' ? "4105" : "5110"),
+        "รายจ่ายอื่นๆ": "5110"
       };
 
-      const code = legacyMap[rawCat] || (tx.type === 'income' ? "4105" : "5110");
-      return CHART_OF_ACCOUNTS[code] || { code: "5110", name: rawCat || "อื่นๆ", type: tx.type || "expense", sub: "misc" };
+      const code = categoryMap[normCat] || (tx.type === 'income' ? "4105" : "5110");
+      return CHART_OF_ACCOUNTS[code] || { code: (tx.type === 'income' ? "4105" : "5110"), name: rawCat || "อื่นๆ", type: tx.type || "expense", sub: "misc" };
     }
 
     // Helper: Parse Tax metadata from transaction description or category
@@ -1924,6 +1962,7 @@
       }
 
       try {
+        // 1. ดึงข้อมูลธุรกรรมจาก Supabase transactions
         const { data: txData, error: txError } = await supabaseClient
           .from('transactions')
           .select('*')
@@ -1931,9 +1970,57 @@
 
         if (txError) throw txError;
 
-        state.transactions = txData || [];
+        // 2. ดึงข้อมูลการจองจริงจาก Supabase bookings (เพื่อให้ยอดรายได้ค่าบริการสนามตรงกับ Admin Dashboard 100%)
+        let bData = [];
+        try {
+          const { data: bookingsData, error: bError } = await supabaseClient
+            .from('bookings')
+            .select('*');
+          if (!bError && bookingsData) {
+            bData = bookingsData;
+          }
+        } catch (bErr) {
+          console.warn("Could not load bookings from Supabase:", bErr);
+        }
+
+        // 3. กรองเฉพาะการจองที่ยืนยันแล้ว และไม่ถูกยกเลิก ไม่ติดสถานะฝนตก (Rainout)
+        const activeCourtRentalTxs = (bData || [])
+          .filter(b => {
+            if (b.status === 'cancelled' || b.status === 'pending_hold') return false;
+            const isRain = b.is_rainout || (b.admin_notes || '').includes('[ฝนตก]') || (b.admin_notes || '').includes('[🌧️]');
+            return !isRain;
+          })
+          .map(b => {
+            let rawDate = b.booking_date;
+            let dateStr = "";
+            if (rawDate) {
+              if (typeof rawDate === 'string') dateStr = rawDate.split('T')[0].trim();
+              else if (rawDate instanceof Date) dateStr = rawDate.toISOString().split('T')[0];
+            }
+            return {
+              id: 'tx_b_' + b.id,
+              transaction_date: dateStr,
+              type: 'income',
+              category: '4101',
+              amount: parseFloat(b.fee) || 0,
+              description: `ค่าเช่าสนาม: คุณ ${b.customer_name || b.name || ''} (${b.time_slot || b.slot || ''})` + (b.require_coach || b.requireCoach ? ' (+โค้ช)' : ''),
+              booking_id: b.id
+            };
+          });
+
+        // 4. รวมข้อมูลโดยกรองรายการ Court Rental ใน transactions table ออก เพื่อป้องกันการนับซ้ำ
+        if (activeCourtRentalTxs.length > 0) {
+          const nonCourtTxs = (txData || []).filter(tx => {
+            const cat = String(tx.category || '').toLowerCase();
+            const desc = String(tx.description || '').toLowerCase();
+            return cat !== 'court rental' && cat !== 'court_rental' && !cat.startsWith('4101') && !desc.startsWith('ค่าเช่าสนาม:');
+          });
+          state.transactions = [...activeCourtRentalTxs, ...nonCourtTxs];
+        } else {
+          state.transactions = txData || [];
+        }
         
-        const configRow = state.transactions.find(tx => tx.description === '__ACCOUNTING_CONFIG__');
+        const configRow = (txData || []).find(tx => tx.description === '__ACCOUNTING_CONFIG__');
         if (configRow) {
           try {
             state.accounting = Object.assign({}, state.accounting, JSON.parse(configRow.category));
@@ -1958,17 +2045,18 @@
     }
 
     function updatePeriodLabels() {
-      const year = parseInt(document.getElementById('accYearFilter').value);
+      const yearVal = document.getElementById('accYearFilter').value;
       const monthVal = document.getElementById('accMonthFilter').value;
       const monthNames = ["", "มกราคม", "กุมภาพันธ์", "มีนาคม", "เมษายน", "พฤษภาคม", "มิถุนายน", "กรกฎาคม", "สิงหาคม", "กันยายน", "ตุลาคม", "พฤศจิกายน", "ธันวาคม"];
       
-      let periodText = `ข้อมูลประจำปี ${year} (พ.ศ. ${year + 543})`;
-      let subText = `สำหรับรอบระยะเวลาบัญชีสิ้นสุดวันที่ 31 ธันวาคม ค.ศ. ${year}`;
+      const yearText = yearVal === 'all' ? 'ทุกปี (All Years)' : `${yearVal} (พ.ศ. ${parseInt(yearVal) + 543})`;
+      let periodText = `ข้อมูลประจำปี ${yearText}`;
+      let subText = yearVal === 'all' ? `สำหรับรอบระยะเวลาบัญชีสะสมทั้งหมด` : `สำหรับรอบระยะเวลาบัญชีสิ้นสุดวันที่ 31 ธันวาคม ค.ศ. ${yearVal}`;
 
       if (monthVal !== 'all') {
         const m = parseInt(monthVal);
-        periodText = `ข้อมูลประจำเดือน ${monthNames[m]} ${year} (พ.ศ. ${year + 543})`;
-        subText = `สำหรับงวดประจำเดือน ${monthNames[m]} ${year}`;
+        periodText = `ข้อมูลประจำเดือน ${monthNames[m]} ${yearText}`;
+        subText = `สำหรับงวดประจำเดือน ${monthNames[m]} ${yearText}`;
       }
 
       const labelEl = document.getElementById('currentPeriodLabel');
@@ -1978,44 +2066,60 @@
       if (pnlSub) pnlSub.textContent = subText;
 
       const bsSub = document.getElementById('bsPeriodSubtitle');
-      if (bsSub) bsSub.textContent = (monthVal !== 'all' ? `ข้อมูลสะสม ณ วันสิ้นเดือน ${monthNames[parseInt(monthVal)]} ${year}` : `ข้อมูลสะสม ณ วันที่ 31 ธันวาคม ${year}`);
+      if (bsSub) bsSub.textContent = (monthVal !== 'all' ? `ข้อมูลสะสม ณ วันสิ้นเดือน ${monthNames[parseInt(monthVal)]} ${yearText}` : (yearVal !== 'all' ? `ข้อมูลสะสม ณ วันที่ 31 ธันวาคม ${yearVal}` : `ข้อมูลสะสมทั้งหมด`));
 
       const cfSub = document.getElementById('cfPeriodSubtitle');
       if (cfSub) cfSub.textContent = subText;
 
       const taxSub = document.getElementById('taxPeriodSubtitle');
-      if (taxSub) taxSub.textContent = (monthVal !== 'all' ? `สรุปภาษีนำส่งงวดประจำเดือน ${monthNames[parseInt(monthVal)]} ${year}` : `สรุปภาษีนำส่งรวมทั้งปี ${year}`);
+      if (taxSub) taxSub.textContent = (monthVal !== 'all' ? `สรุปภาษีนำส่งงวดประจำเดือน ${monthNames[parseInt(monthVal)]} ${yearText}` : `สรุปภาษีนำส่งรวมทั้งปี ${yearText}`);
     }
 
     // Helper: Filter Transactions by current selected Period
     function getFilteredTransactions() {
-      const year = parseInt(document.getElementById('accYearFilter').value);
+      const yearVal = document.getElementById('accYearFilter').value;
       const monthVal = document.getElementById('accMonthFilter').value;
 
       return state.transactions.filter(tx => {
         if (tx.description === '__ACCOUNTING_CONFIG__') return false;
-        const d = new Date(tx.transaction_date);
-        if (d.getFullYear() !== year) return false;
-        if (monthVal !== 'all') {
-          return (d.getMonth() + 1) === parseInt(monthVal);
-        }
+        if (!tx.transaction_date) return false;
+        
+        const dateStr = String(tx.transaction_date).split('T')[0];
+        const parts = dateStr.split('-');
+        if (parts.length < 3) return false;
+
+        const txYear = parseInt(parts[0], 10);
+        const txMonth = parseInt(parts[1], 10);
+
+        if (yearVal !== 'all' && txYear !== parseInt(yearVal, 10)) return false;
+        if (monthVal !== 'all' && txMonth !== parseInt(monthVal, 10)) return false;
         return true;
       });
     }
 
     // Helper: Cumulative Filter for Balance Sheet
     function getCumulativeTransactions() {
-      const year = parseInt(document.getElementById('accYearFilter').value);
+      const yearVal = document.getElementById('accYearFilter').value;
       const monthVal = document.getElementById('accMonthFilter').value;
 
       return state.transactions.filter(tx => {
         if (tx.description === '__ACCOUNTING_CONFIG__') return false;
-        const d = new Date(tx.transaction_date);
-        const txYear = d.getFullYear();
-        if (txYear < year) return true;
-        if (txYear > year) return false;
+        if (!tx.transaction_date) return false;
+        
+        const dateStr = String(tx.transaction_date).split('T')[0];
+        const parts = dateStr.split('-');
+        if (parts.length < 3) return false;
+
+        const txYear = parseInt(parts[0], 10);
+        const txMonth = parseInt(parts[1], 10);
+
+        if (yearVal !== 'all') {
+          const targetYear = parseInt(yearVal, 10);
+          if (txYear < targetYear) return true;
+          if (txYear > targetYear) return false;
+        }
         if (monthVal !== 'all') {
-          return (d.getMonth() + 1) <= parseInt(monthVal);
+          return txMonth <= parseInt(monthVal, 10);
         }
         return true;
       });
@@ -2066,7 +2170,7 @@
       const isMonthly = monthVal !== 'all';
 
       let totalRev = 0;
-      let totalExp = 0;
+      let cashExp = 0;
 
       filtered.forEach(tx => {
         const acc = getTransactionAccount(tx);
@@ -2074,18 +2178,19 @@
         if (acc.type === 'income') {
           totalRev += amt;
         } else if (acc.type === 'expense') {
-          totalExp += amt;
+          cashExp += amt;
         }
       });
 
-      // Depreciation calculation
+      // Depreciation calculation (ทางบัญชี)
       const assetCost = parseFloat(state.accounting.fixedAssetVal || 0);
       const deprecRate = parseFloat(state.accounting.depreciationRate || 0);
       const periodDeprec = (assetCost * deprecRate / 100) * (isMonthly ? (1 / 12) : 1);
-      totalExp += periodDeprec;
+      const totalAccountingExp = cashExp + periodDeprec;
 
-      const netProfit = totalRev - totalExp;
-      const tax = calculateEstimatedTax(netProfit);
+      const cashProfit = totalRev - cashExp;
+      const accountingProfit = totalRev - totalAccountingExp;
+      const tax = calculateEstimatedTax(accountingProfit);
 
       // Cash & Bank balance (cumulative)
       let cumRev = 0;
@@ -2106,8 +2211,18 @@
       const totalCashAndBank = initialCap + cumRev - cumExp + cumLoanDir + cumBankLoan;
 
       document.getElementById('kpiRevenue').textContent = formatCurrency(totalRev);
-      document.getElementById('kpiExpense').textContent = formatCurrency(totalExp);
-      document.getElementById('kpiProfit').textContent = formatCurrency(netProfit);
+      document.getElementById('kpiExpense').textContent = formatCurrency(cashExp);
+      const kpiExpSub = document.getElementById('kpiExpenseSub');
+      if (kpiExpSub) {
+        kpiExpSub.textContent = periodDeprec > 0 ? `(รวมค่าเสื่อมราคา: ${formatCurrency(totalAccountingExp)})` : 'ซ่อมบำรุง, น้ำ-ไฟ, ค่าสอน';
+      }
+
+      document.getElementById('kpiProfit').textContent = formatCurrency(cashProfit);
+      const kpiProfSub = document.getElementById('kpiProfitSub');
+      if (kpiProfSub) {
+        kpiProfSub.textContent = periodDeprec > 0 ? `(กำไรสุทธิทางบัญชี: ${formatCurrency(accountingProfit)})` : 'ก่อนหักภาษีเงินได้นิติบุคคล';
+      }
+
       document.getElementById('kpiCash').textContent = formatCurrency(totalCashAndBank);
       document.getElementById('kpiLoans').textContent = formatCurrency(cumLoanDir + cumBankLoan);
       document.getElementById('kpiTaxTotal').textContent = formatCurrency(tax);

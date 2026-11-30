@@ -102,11 +102,12 @@ const translations = {
     txtNoCoach: "ไม่รับโค้ช",
     txtNeedCoach: "รับโค้ช",
     txtCourtRentalCat: "ค่าเช่าสนาม",
+    txtVenueRentalCat: "ค่าเช่าสถานที่",
     txtCoachFeeCat: "ค่าโค้ช",
     txtUtilitiesCat: "ค่าน้ำค่าไฟ/สาธารณูปโภค",
     txtMaintenanceCat: "ค่าซ่อมบำรุงรักษา",
     txtSalariesCat: "เงินเดือนพนักงาน",
-    txtCoachPayoutCat: "จ่ายส่วนแบ่งโค้ช",
+    txtCoachPayoutCat: "ค่าโค้ช",
     txtEquipmentPurchaseCat: "จัดซื้ออุปกรณ์",
     txtEquipmentShopCat: "ขายอุปกรณ์กีฬา (Shop)",
     txtCafeCat: "คาเฟ่ / ขนม (Snacks)",
@@ -222,11 +223,12 @@ const translations = {
     txtNoCoach: "No Coach",
     txtNeedCoach: "Coach Required",
     txtCourtRentalCat: "Court Rental",
+    txtVenueRentalCat: "Venue Rental",
     txtCoachFeeCat: "Coach Fee",
     txtUtilitiesCat: "Utilities (Water/Electric)",
     txtMaintenanceCat: "Court Maintenance",
     txtSalariesCat: "Staff Salaries",
-    txtCoachPayoutCat: "Coach Payout",
+    txtCoachPayoutCat: "Coach Fee",
     txtEquipmentPurchaseCat: "Equipment Purchase",
     txtEquipmentShopCat: "Equipment Shop",
     txtCafeCat: "Cafe / Snacks",
@@ -1473,6 +1475,7 @@ function updateCategoryDropdown() {
   if (currentType === 'income') {
     categories = [
       { value: 'Court Rental', label: currentDict.txtCourtRentalCat },
+      { value: 'Venue Rental', label: currentDict.txtVenueRentalCat },
       { value: 'Coach Fee', label: currentDict.txtCoachFeeCat },
       { value: 'Equipment Shop', label: currentDict.txtEquipmentShopCat },
       { value: 'Cafe / Snacks', label: currentDict.txtCafeCat },
@@ -1480,6 +1483,7 @@ function updateCategoryDropdown() {
     ];
   } else {
     categories = [
+      { value: 'Venue Rental', label: currentDict.txtVenueRentalCat },
       { value: 'Utilities (Electricity/Water)', label: currentDict.txtUtilitiesCat },
       { value: 'Maintenance', label: currentDict.txtMaintenanceCat },
       { value: 'Staff Salaries', label: currentDict.txtSalariesCat },
@@ -3845,24 +3849,54 @@ function renderLedgerTable(filteredTxs) {
 
   let txsSource = filteredTxs || getCombinedTransactions();
 
-  // Local table filters (Search, Year, Month)
+  // Local table filters (Search, Type, Year, Month)
   const searchVal = (document.getElementById('txSearchInput')?.value || '').toLowerCase().trim();
+  const typeVal = document.getElementById('txTypeFilter')?.value || '';
   const yearVal = document.getElementById('txYearFilter')?.value || '';
   const monthVal = document.getElementById('txMonthFilter')?.value || '';
 
-  if (searchVal || yearVal || monthVal) {
+  if (searchVal || typeVal || yearVal || monthVal) {
     txsSource = txsSource.filter(tx => {
+      if (typeVal && tx.type !== typeVal) return false;
       if (yearVal && !tx.date.startsWith(yearVal)) return false;
       if (monthVal) {
         const parts = tx.date.split('-');
         if (parts.length >= 2 && parts[1] !== monthVal) return false;
       }
       if (searchVal) {
+        const currentDict = translations[state.language] || {};
+        let labelCat = tx.category || '';
+        if (tx.category === 'Court Rental') labelCat = currentDict.txtCourtRentalCat || 'ค่าเช่าสนาม';
+        else if (tx.category === 'Venue Rental') labelCat = currentDict.txtVenueRentalCat || 'ค่าเช่าสถานที่';
+        else if (tx.category === 'Coach Fee') labelCat = currentDict.txtCoachFeeCat || 'ค่าโค้ช';
+        else if (tx.category === 'Equipment Shop') labelCat = currentDict.txtEquipmentShopCat || 'ขายอุปกรณ์กีฬา';
+        else if (tx.category === 'Cafe / Snacks') labelCat = currentDict.txtCafeCat || 'คาเฟ่';
+        else if (tx.category === 'Utilities (Electricity/Water)') labelCat = currentDict.txtUtilitiesCat || 'ค่าน้ำค่าไฟ';
+        else if (tx.category === 'Maintenance') labelCat = currentDict.txtMaintenanceCat || 'ค่าซ่อมบำรุงรักษา';
+        else if (tx.category === 'Staff Salaries') labelCat = currentDict.txtSalariesCat || 'เงินเดือนพนักงาน';
+        else if (tx.category === 'Coach Payout') labelCat = currentDict.txtCoachPayoutCat || 'ค่าโค้ช';
+        else if (tx.category === 'Equipment Purchase') labelCat = currentDict.txtEquipmentPurchaseCat || 'จัดซื้ออุปกรณ์';
+        else if (tx.category === 'Other Income') labelCat = currentDict.txtOtherIncomeCat || 'รายรับอื่นๆ';
+        else if (tx.category === 'Other Expense') labelCat = currentDict.txtOtherExpenseCat || 'รายจ่ายอื่นๆ';
+
+        const typeThai = tx.type === 'income' ? 'รายรับ' : 'รายจ่าย';
+        const typeEng = tx.type === 'income' ? 'income revenue' : 'expense';
+
         const cat = (tx.category || '').toLowerCase();
+        const catTranslated = labelCat.toLowerCase();
         const desc = (tx.description || '').toLowerCase();
         const amt = String(tx.amount || '');
         const date = (tx.date || '').toLowerCase();
-        if (!cat.includes(searchVal) && !desc.includes(searchVal) && !amt.includes(searchVal) && !date.includes(searchVal)) {
+
+        const match = cat.includes(searchVal) ||
+                      catTranslated.includes(searchVal) ||
+                      typeThai.includes(searchVal) ||
+                      typeEng.includes(searchVal) ||
+                      desc.includes(searchVal) ||
+                      amt.includes(searchVal) ||
+                      date.includes(searchVal);
+
+        if (!match) {
           return false;
         }
       }
@@ -3892,7 +3926,7 @@ function renderLedgerTable(filteredTxs) {
   }
 
   // If filtered, show up to 300 items; otherwise top 50
-  const isFiltered = Boolean(searchVal || yearVal || monthVal);
+  const isFiltered = Boolean(searchVal || typeVal || yearVal || monthVal);
   const limitedTxs = isFiltered ? sortedTxs.slice(0, 300) : sortedTxs.slice(0, 50);
 
   limitedTxs.forEach(tx => {
@@ -3905,6 +3939,7 @@ function renderLedgerTable(filteredTxs) {
     let labelCat = tx.category;
     const currentDict = translations[state.language];
     if (tx.category === 'Court Rental') labelCat = currentDict.txtCourtRentalCat;
+    else if (tx.category === 'Venue Rental') labelCat = currentDict.txtVenueRentalCat;
     else if (tx.category === 'Coach Fee') labelCat = currentDict.txtCoachFeeCat;
     else if (tx.category === 'Equipment Shop') labelCat = currentDict.txtEquipmentShopCat;
     else if (tx.category === 'Cafe / Snacks') labelCat = currentDict.txtCafeCat;
@@ -5179,6 +5214,7 @@ async function init() {
 
   // Set up Ledger Table Filters & Export Handlers
   const txSearchInput = document.getElementById('txSearchInput');
+  const txTypeFilter = document.getElementById('txTypeFilter');
   const txYearFilter = document.getElementById('txYearFilter');
   const txMonthFilter = document.getElementById('txMonthFilter');
   const btnClearTxFilter = document.getElementById('btnClearTxFilter');
@@ -5187,6 +5223,11 @@ async function init() {
 
   if (txSearchInput) {
     txSearchInput.addEventListener('input', () => {
+      renderLedgerTable();
+    });
+  }
+  if (txTypeFilter) {
+    txTypeFilter.addEventListener('change', () => {
       renderLedgerTable();
     });
   }
@@ -5203,6 +5244,7 @@ async function init() {
   if (btnClearTxFilter) {
     btnClearTxFilter.addEventListener('click', () => {
       if (txSearchInput) txSearchInput.value = '';
+      if (txTypeFilter) txTypeFilter.value = '';
       if (txYearFilter) txYearFilter.value = '';
       if (txMonthFilter) txMonthFilter.value = '';
       renderLedgerTable();

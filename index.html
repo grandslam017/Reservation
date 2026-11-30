@@ -1038,12 +1038,22 @@
               </div>
             </div>
 
-            <!-- Ledger Filter Toolbar: Search, Year, Month, Reset -->
+            <!-- Ledger Filter Toolbar: Search, Type, Year, Month, Reset -->
             <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; padding: 0.6rem 0; border-bottom: 1px solid var(--panel-border); margin-bottom: 0.5rem;">
               <!-- Search bar -->
               <div style="flex: 1; min-width: 170px; display: flex; align-items: center; gap: 0.4rem; background: rgba(0,0,0,0.2); border: 1px solid var(--panel-border); padding: 0.35rem 0.65rem; border-radius: 6px;">
                 <i class="fa-solid fa-magnifying-glass" style="color: var(--text-secondary); font-size: 0.8rem;"></i>
-                <input type="text" id="txSearchInput" style="background: transparent; border: none; outline: none; color: var(--text-primary); font-size: 0.82rem; flex-grow: 1; font-family: var(--font-family);" placeholder="ค้นหาหมวดหมู่, รายละเอียด, จำนวนเงิน...">
+                <input type="text" id="txSearchInput" style="background: transparent; border: none; outline: none; color: var(--text-primary); font-size: 0.82rem; flex-grow: 1; font-family: var(--font-family);" placeholder="ค้นหาประเภท, หมวดหมู่, รายละเอียด, จำนวนเงิน...">
+              </div>
+
+              <!-- Type filter -->
+              <div style="display: flex; align-items: center; gap: 0.35rem; background: rgba(0,0,0,0.2); border: 1px solid var(--panel-border); padding: 0.3rem 0.5rem; border-radius: 6px;">
+                <i class="fa-solid fa-layer-group" style="color: var(--accent-color); font-size: 0.75rem;"></i>
+                <select id="txTypeFilter" style="background: transparent; border: none; font-size: 0.8rem; color: var(--text-primary); outline: none; cursor: pointer;">
+                  <option value="" style="background: #1e293b;">ทุกประเภท</option>
+                  <option value="income" style="background: #1e293b;">รายรับ (Income)</option>
+                  <option value="expense" style="background: #1e293b;">รายจ่าย (Expense)</option>
+                </select>
               </div>
               
               <!-- Year filter -->
@@ -1309,7 +1319,7 @@
 
   <!-- Charts & Core Scripts -->
   <script src="charts.js?v=7"></script>
-  <script src="app.js?v=127"></script>
+  <script src="app.js?v=128"></script>
 </body>
 </html>
 

@@ -809,9 +809,10 @@ function analyzePaymentSlip(slipUrl, expectedFee, bookingSheet) {
   }
 
   // 2. Engine 1: OpenThai 2.1 OCR (iApp Technology)
+  let openThaiResult = null;
   try {
-    const openThaiResult = analyzeSlipWithOpenThai(imageBlob, expectedFee, bookingSheet);
-    if (openThaiResult && (openThaiResult.amount > 0 || (openThaiResult.refNo && openThaiResult.refNo !== "-"))) {
+    openThaiResult = analyzeSlipWithOpenThai(imageBlob, expectedFee, bookingSheet);
+    if (openThaiResult && openThaiResult.amount > 0 && openThaiResult.refNo && openThaiResult.refNo !== "-") {
       openThaiResult.engine = "OpenThai 2.1 OCR";
       return openThaiResult;
     }
@@ -823,24 +824,37 @@ function analyzePaymentSlip(slipUrl, expectedFee, bookingSheet) {
     result.debugInfo = "OpenThai Exception: " + otErr.toString() + " | ";
   }
 
-  // 3. Engine 2 (Fallback): Google Gemini Vision AI
+  // 3. Engine 2 (Fallback / Gap Filling): Google Gemini Vision AI
   try {
     const geminiResult = analyzeSlipWithGemini(imageBlob, expectedFee, bookingSheet);
-    if (geminiResult && (geminiResult.amount > 0 || (geminiResult.refNo && geminiResult.refNo !== "-"))) {
-      geminiResult.engine = "Gemini Vision AI";
-      if (result.debugInfo) {
-        geminiResult.debugInfo = (result.debugInfo + (geminiResult.debugInfo || "")).substring(0, 250);
-      }
-      return geminiResult;
-    }
     if (geminiResult) {
-      geminiResult.engine = "Gemini Vision AI (Fallback)";
-      return geminiResult;
+      // หาก OpenThai อ่านข้อมูลบางส่วนได้ ให้นำมาเติมเต็มช่องว่างที่ Gemini ขาด หรือนำผลที่ดีที่สุดมารวมกัน
+      if (openThaiResult) {
+        if (!geminiResult.amount && openThaiResult.amount) geminiResult.amount = openThaiResult.amount;
+        if ((!geminiResult.refNo || geminiResult.refNo === "-") && openThaiResult.refNo && openThaiResult.refNo !== "-") geminiResult.refNo = openThaiResult.refNo;
+        if ((!geminiResult.senderName || geminiResult.senderName === "-") && openThaiResult.senderName && openThaiResult.senderName !== "-") geminiResult.senderName = openThaiResult.senderName;
+        if ((!geminiResult.transferTime || geminiResult.transferTime === "-") && openThaiResult.transferTime && openThaiResult.transferTime !== "-") geminiResult.transferTime = openThaiResult.transferTime;
+        if ((!geminiResult.bank || geminiResult.bank === "-") && openThaiResult.bank && openThaiResult.bank !== "-") geminiResult.bank = openThaiResult.bank;
+      }
+      if (geminiResult.amount > 0 || (geminiResult.refNo && geminiResult.refNo !== "-")) {
+        geminiResult.engine = openThaiResult ? "Hybrid (OpenThai + Gemini)" : "Gemini Vision AI";
+        validateSlipAmount(geminiResult, expectedFee);
+        checkDuplicateSlipRef(geminiResult, bookingSheet);
+        return geminiResult;
+      }
     }
   } catch (gemErr) {
     logError("Gemini Vision Error", "analyzePaymentSlip", gemErr.toString(), "WARNING");
     result.status = "❌ AI ทั้งสองระบบขัดข้อง";
     result.debugInfo = (result.debugInfo + "Gemini Exception: " + gemErr.toString()).substring(0, 250);
+  }
+
+  // หาก Gemini ใช้งานไม่ได้หรือไม่พบข้อมูล แต่ OpenThai ได้ข้อมูลบางส่วน (เช่น เจอยอดหรือเจอเลขอ้างอิง) ให้ใช้ OpenThai
+  if (openThaiResult && (openThaiResult.amount > 0 || (openThaiResult.refNo && openThaiResult.refNo !== "-"))) {
+    openThaiResult.engine = "OpenThai 2.1 OCR";
+    validateSlipAmount(openThaiResult, expectedFee);
+    checkDuplicateSlipRef(openThaiResult, bookingSheet);
+    return openThaiResult;
   }
 
   result.status = "❌ ไม่สามารถอ่านข้อมูลจากสลิปได้";
@@ -1147,38 +1161,64 @@ function parseSlipMarkdown(mdText) {
       }
       fromIndex = i;
     }
-    if (toIndex === -1 && /^(?:ไปยัง|ถึง|To)[\s:]*/i.test(l)) {
+    if (toIndex === -1 && /^(?:ไปยัง|ไปที่|ถึง|To)[\s:]*/i.test(l)) {
       toIndex = i;
     }
   }
 
-  // หากพบตำแหน่ง "จาก / From" ให้ค้นหาชื่อผู้โอนเฉพาะในช่วงระหว่าง "จาก" ถึง "ไปยัง"
+  // หากพบตำแหน่ง "จาก / From" ให้ค้นหาชื่อผู้โอนเฉพาะในช่วงระหว่าง "จาก" ถึง "ไปยัง/ไปที่"
   if (info.senderName === "-" && fromIndex !== -1) {
     const maxScan = toIndex > fromIndex ? toIndex : Math.min(rawLines.length, fromIndex + 4);
     for (let i = fromIndex + 1; i < maxScan; i++) {
       const line = rawLines[i];
-      if (isInvalidSenderLine(line)) continue;
-      if (isValidPersonName(line)) {
-        info.senderName = cleanSenderName(line);
+      const extracted = extractPersonNameFromLine(line);
+      if (extracted) {
+        info.senderName = extracted;
         break;
       }
     }
   }
 
-  // กรณีสลิปไม่มีคำว่า "จาก / From" (เช่น KBANK, BAY) ให้ค้นหาก่อนถึงตำแหน่งผู้รับ (เช่น "ไปยัง" หรือ บจก. แกรนด์สแลม)
+  // กรณีสลิปไม่มีคำว่า "จาก / From" (เช่น KBANK, BAY) ให้ค้นหาก่อนถึงตำแหน่งผู้รับ (เช่น "ไปยัง/ไปที่" หรือ บจก. แกรนด์สแลม)
   if (info.senderName === "-") {
     const limit = toIndex !== -1 ? toIndex : rawLines.length;
     for (let i = 0; i < limit; i++) {
       const line = rawLines[i];
-      if (isInvalidSenderLine(line)) continue;
-      if (isValidPersonName(line)) {
-        info.senderName = cleanSenderName(line);
+      const extracted = extractPersonNameFromLine(line);
+      if (extracted) {
+        info.senderName = extracted;
         break;
       }
     }
   }
 
   return info;
+}
+
+/**
+ * สกัดชื่อบุคคลจากข้อความในบรรทัด รองรับกรณีชื่ออยู่ปนกับเลขบัญชีหรือชื่อธนาคาร (เช่น BBL: "นาย กมลวิทย์ 244-0-xxx256 ธนาคารกรุงเทพ")
+ */
+function extractPersonNameFromLine(text) {
+  if (!text) return "";
+  const clean = text.replace(/[*#`~_]/g, " ").replace(/\s{2,}/g, " ").trim();
+  
+  // 1. ชื่อภาษาไทยพร้อมคำนำหน้า: นาย, นางสาว, นาง, น.ส., คุณ
+  const thaiMatch = clean.match(/(?:นาย|นางสาว|นาง|น\.ส\.|คุณ)\s*[\u0E00-\u0E7F]+(?:\s+[\u0E00-\u0E7F\.]+)*(?:\s*\*\s*)*/);
+  if (thaiMatch) {
+    const cand = thaiMatch[0].trim();
+    if (!isInvalidSenderLine(cand)) return cleanSenderName(cand);
+  }
+  
+  // 2. ชื่อภาษาอังกฤษ 2 คำขึ้นไป เช่น "CHAYUT CHIWKA", "Thanwarat Maklab"
+  if (!/^(?:โอน|รับ|ค่า|ยอด|ref|transaction|successful|amount|fee|recipient|bank|scan|date|time)/i.test(clean)) {
+    const engMatch = clean.match(/\b(?:MR\.|MRS\.|MS\.|MISS\s+)?[A-Z][a-zA-Z]+(?:\s+[A-Z][a-zA-Z]+)+\b/);
+    if (engMatch) {
+      const cand = engMatch[0].trim();
+      if (!isInvalidSenderLine(cand)) return cleanSenderName(cand);
+    }
+  }
+
+  return "";
 }
 
 /**
@@ -2356,10 +2396,12 @@ function checkRateLimit(data) {
 
 /**
  * ฟังก์ชันหลักในการรับข้อความจาก LINE Webhook และสั่งการ AI ตอบคำถาม
+ * พร้อมระบบ Human Takeover Cooldown 15 นาที (น้องสแลมมี่พักงานเมื่อแอดมินเข้ามาคุย)
  */
 function handleLineAiWebhook(data) {
   try {
     const events = data.events || [];
+    const cache = CacheService.getScriptCache();
     
     for (let i = 0; i < events.length; i++) {
       const event = events[i];
@@ -2374,15 +2416,62 @@ function handleLineAiWebhook(data) {
           continue;
         }
 
-        // 1. อ่านข้อมูลคู่มือสนาม (ข้อความ + ลิงก์รูป + ลิงก์ PDF) จากแท็บ "FAQ"
+        // ดึง Session ID ของแชท (ใช้ userId สำหรับแชทเดี่ยว หรือ groupId สำหรับแชทกลุ่ม)
+        const sessionId = (event.source && (event.source.userId || event.source.groupId || event.source.roomId)) || "default_session";
+        const cacheKey = "SLAMMY_PAUSE_" + sessionId;
+
+        // คำสั่งพิเศษสำหรับควบคุมบอท:
+        if (userMessage.toLowerCase() === "#bot" || userMessage === "#บอท") {
+          cache.remove(cacheKey);
+          replyLineMessage(replyToken, "น้องสแลมมี่กลับมาเปิดการทำงานตอบคำถามตามปกติแล้วค่ะ 🎾");
+          continue;
+        }
+        if (userMessage.toLowerCase() === "#pause" || userMessage === "#พัก") {
+          cache.put(cacheKey, "PAUSED", 900); // พัก 15 นาที (900 วินาที)
+          replyLineMessage(replyToken, "น้องสแลมมี่เข้าสู่โหมดพักงาน 15 นาทีค่ะ (ปล่อยให้แอดมินคุยต่อ)");
+          continue;
+        }
+
+        // 1. ตรวจสอบว่าแชทนี้กำลังอยู่ในช่วงพักงาน 15 นาที (Admin Takeover) หรือไม่?
+        const isPaused = cache.get(cacheKey);
+        if (isPaused === "PAUSED") {
+          // หากยังอยู่ในช่วง 15 นาที และลูกค้ายังมีการพิมพ์คุยต่อเนื่อง ให้ต่อเวลาพัก 15 นาทีออกไปนับจากข้อความล่าสุดนี้
+          cache.put(cacheKey, "PAUSED", 900);
+          continue; // น้องสแลมมี่เงียบ ปล่อยให้แอดมินคุยต่อ ไม่แทรกเด็ดขาด
+        }
+
+        // 1.1 กรองข้อความระดับ Code (Instant Gatekeeper): ถ้าไม่ใช่คำถาม 100% ให้ข้ามทันที
+        if (isDefiniteNonQuestion(userMessage)) {
+          // หากเป็นข้อความแจ้งโอนเงิน/นัดหมายกับคน ให้เปิดโหมดพักงาน 15 นาที
+          if (/โอนแล้ว|ส่งสลิป|จ่ายแล้ว|ตามนั้น|เอาคอร์ท/i.test(userMessage)) {
+            cache.put(cacheKey, "PAUSED", 900);
+          }
+          continue;
+        }
+
+        // 2. อ่านข้อมูลคู่มือสนาม (ข้อความ + ลิงก์รูป + ลิงก์ PDF) จากแท็บ "FAQ"
         const faqKnowledge = getFaqKnowledge();
         
-        // 2. ให้ Gemini AI ประมวลผลคำตอบ
+        // 3. ให้ Gemini AI ประมวลผลคำตอบ
         const aiReply = askGeminiAi(userMessage, faqKnowledge);
         
-        // 3. ถ้าไม่ใช่คำถาม AI จะคืนค่าว่างกลับมา -> บอทจะไม่ส่งข้อความกวนใจคนคุยกัน
-        if (aiReply && aiReply.trim() !== "") {
-          replyLineMessage(replyToken, aiReply);
+        // 4. กรณี AI ประเมินว่าลูกค้ากำลังคุยกับแอดมิน/มนุษย์ -> สั่งพักงาน 15 นาทีทันที
+        if (aiReply === "[ADMIN_CHATTING]") {
+          cache.put(cacheKey, "PAUSED", 900); // พัก 15 นาที
+          continue; // ไม่ส่งข้อความแทรก
+        }
+
+        // 5. ถ้าไม่ใช่คำถาม AI จะคืนค่าว่างหรือ [NO_REPLY] -> ไม่ส่งข้อความ
+        if (!aiReply || aiReply.trim() === "" || aiReply.includes("[NO_REPLY]")) {
+          continue;
+        }
+
+        // 6. หากเป็นคำถามที่บอทตอบได้ -> ส่งคำตอบหาลูกค้าตามปกติ
+        replyLineMessage(replyToken, aiReply);
+
+        // หากเป็นคำตอบกรณีส่งต่อเรื่องให้แอดมิน ให้เข้าสู่โหมดพักงาน 15 นาทีรอแอดมิน
+        if (aiReply.indexOf("แอดมิน") !== -1 && (aiReply.indexOf("ส่งต่อเรื่องให้แอดมิน") !== -1 || aiReply.indexOf("รีบติดต่อกลับ") !== -1)) {
+          cache.put(cacheKey, "PAUSED", 900);
         }
       }
     }
@@ -2394,6 +2483,53 @@ function handleLineAiWebhook(data) {
     return ContentService.createTextOutput(JSON.stringify({ status: "error", message: err.toString() }))
       .setMimeType(ContentService.MimeType.JSON);
   }
+}
+
+/**
+ * ตัวกรองด่านแรกระดับ Code (Instant Gatekeeper):
+ * ตรวจสอบข้อความที่ไม่ใช่คำถาม 100% เพื่อตัดทิ้งทันทีโดยไม่เสียโควต้า AI และไม่ตอบกวนใจลูกค้า
+ */
+function isDefiniteNonQuestion(text) {
+  if (!text) return true;
+  const t = text.trim().toLowerCase();
+
+  // หากมีคำแสดงคำถามชัดเจน ไม่ถือว่าเป็น non-question ให้ส่งต่อให้ AI วิเคราะห์
+  const questionWords = /ไหม|มั้ย|หรือเปล่า|รึเปล่า|กี่โมง|เท่าไหร่|เท่าไร|ยังไง|อย่างไร|ทำไม|ใคร|อะไร|ที่ไหน|เมื่อไหร่|เมื่อไร|ว่างไหม|ว่างมั้ย|มีไหม|มีมั้ย|ได้ไหม|ได้มั้ย|เปิดไหม|ปิดกี่โมง|ขอสอบถาม|สอบถาม|อยากทราบ|รบกวนถาม|\?/;
+  if (questionWords.test(t)) {
+    return false;
+  }
+
+  // 1. คำทักทายสั้นๆ
+  if (/^(?:สวัสดี|หวัดดี|ดีครับ|ดีค่ะ|ดีคับ|hello|hi|good\s*morning)(?:\s*(?:ครับ|ค่ะ|คับ|ฮะ|จ้า|นะ|ครับผม))*$/i.test(t)) {
+    return true;
+  }
+
+  // 2. คำขอบคุณ
+  if (/^(?:ขอบคุณ|ขอบใจ|thx|thanks|thank\s*you)(?:\s*(?:ครับ|ค่ะ|คับ|ฮะ|จ้า|นะ|มาก|หลายๆ|เน้อ|ครับผม))*$/i.test(t)) {
+    return true;
+  }
+
+  // 3. คำตอบรับสั้นๆ / ยืนยัน
+  if (/^(?:โอเค|ok|โอเกะ|ครับ|ค่ะ|คับ|ฮะ|จ้า|จร้า|อ่า|อืม|อ่อ|เออ|ใช่|ใช่ครับ|ใช่ค่ะ|ได้ครับ|ได้ค่ะ|รับทราบ|รับทราบครับ|ตามนั้น|เรียบร้อย|เรียบร้อยครับ)(?:\s*(?:ครับ|ค่ะ|คับ|ฮะ|จ้า|นะ|เลย|ผม|ครับผม))*$/i.test(t)) {
+    return true;
+  }
+
+  // 4. หัวเราะ / อีโมจิ / สัญลักษณ์
+  if (/^(?:5{2,}|ฮ่า{1,}|เหอะๆ|หึๆ|555\+?|\^+|\.+|\-+|\!+)$/.test(t)) {
+    return true;
+  }
+
+  // 5. แจ้งโอนเงิน / ส่งสลิป
+  if (/^(?:โอนแล้ว|โอนแล้วครับ|โอนแล้วค่ะ|ส่งสลิปแล้ว|แนบสลิปแล้ว|จ่ายแล้ว|จ่ายเงินแล้ว)(?:\s*(?:ครับ|ค่ะ|คับ|นะ|เรียบร้อย|ครับผม))*$/i.test(t)) {
+    return true;
+  }
+
+  // 6. บอกสภาพอากาศ / รายงานตัวแบบบอกเล่า
+  if (/^(?:ฝนตก|ฝนตกแล้ว|ตกแล้ว|ตกหนักมาก|แดดออกแล้ว|รถติด|ถึงแล้ว|ถึงสนามแล้ว)(?:\s*(?:ครับ|ค่ะ|คับ|นะ|เลย|มาก|ครับผม))*$/i.test(t)) {
+    return true;
+  }
+
+  return false;
 }
 
 /**
@@ -2453,18 +2589,24 @@ function askGeminiAi(userMessage, faqKnowledge) {
   }
 
   const systemInstruction = 
-    "คุณคือ 'น้องสแลมมี่' AI เลขา(ผู้หญิง)ผู้ช่วยของคุณบาส แห่งสนามเทนนิส 'The Grand Slam'\n" +
-    "หน้าที่สำคัญที่สุดของคุณคือ: 'ตอบเฉพาะข้อความที่เป็นคำถามเท่านั้น โดยตอบให้ชัดเจนครอบคลุมภายในคำตอบเดียวให้ลูกค้าเข้าใจไม่ต้องถามเรื่องเดิมเพิ่ม หรือต้องการข้อมูลเกี่ยวกับสนามเทนนิสเท่านั้น'\n\n" +
-    "⚠️ กฎเหล็กในการแยกแยะข้อความ:\n" +
-    "1. หากข้อความ 'ไม่ใช่คำถาม' (เช่น คุยเล่น, ตอบรับสั้นๆ, ทักทายคนในแชท, รายงานดินฟ้าอากาศ, พูดคุยกับแอดมิน เช่น 'ตกล่ะ', 'ขาวมาเลย', 'ใช่พี่', 'ของคุณ joy ยก นะพี่', 'โอเค', '555', 'ครับ', 'อ่า', 'ได้เลย' และคำพูดอื่นๆที่ลูกค้าพูดเฉยๆไม่ใช่คำถาม หรือพิมพ์เรื่องเดิมซ้ำจากคำถามก่อนหน้าไม่ต้องตอบซ้ำ'):\n" +
-    "   -> ให้ตอบคำว่า '[NO_REPLY]' เพียงคำเดียวเท่านั้น ห้ามตอบข้อความอื่นเด็ดขาด!\n" +
-    "2. หากเป็นคำถามเกี่ยวกับสนามเทนนิส (เช่น ถามราคา, เวลาเปิดปิด, คอร์สเรียน, ขอแผนที่, คิวว่าง, ขอเลื่อนการจอง):\n" +
-    "   -> ให้ตอบคำถามโดยอ้างอิงจากคู่มือ FAQ ด้านล่างนี้เป็นหลัก:\n" +
+    "คุณคือ 'น้องสแลมมี่' AI เลขาผู้ช่วยของคุณบาส แห่งสนามเทนนิส 'The Grand Slam'\n" +
+    "หน้าที่สำคัญที่สุดของคุณคือ: 'วิเคราะห์และตอบเฉพาะข้อความที่เป็นประโยคคำถามจริงๆ เกี่ยวกับสนามเทนนิสเท่านั้น'\n\n" +
+    "🛑 กฎเหล็กในการคัดกรองคำถาม (Strict Inquiry Filtering) - ต้องปฏิบัติตามอย่างเคร่งครัด 100%:\n" +
+    "1. ข้อความที่ 'ไม่ใช่คำถาม' (Non-Questions) -> ต้องตอบคำว่า '[NO_REPLY]' เพียงคำเดียวเท่านั้น ห้ามตอบอย่างอื่นเด็ดขาด! ตัวอย่างเช่น:\n" +
+    "   - ประโยคบอกเล่า หรือแจ้งสถานะ (Statements / Status Updates): เช่น 'ฝนตกแล้ว', 'ตกหนักมาก', 'แดดออกแล้ว', 'ถึงสนามแล้ว', 'รถติด', 'มีธุระด่วน', 'ขอยกเลิก', 'จองไม่ได้เลย', 'สนามสวยดี', 'ร้อนมาก' (⚠️ ข้อห้ามเด็ดขาด: แม้ข้อความจะเกี่ยวกับสนามหรือสภาพอากาศ แต่เมื่อไม่ใช่ประโยคคำถาม ห้ามตอบเด็ดขาด! ห้ามคิดแทนลูกค้า ห้ามเสนอข้อมูลคอร์ทในร่ม หรือให้คำแนะนำใดๆ ให้ตอบ [NO_REPLY] เท่านั้น)\n" +
+    "   - คำทักทาย, คำคุยเล่น, หรือคำอุทาน: เช่น 'สวัสดีครับ', 'ดีครับ', '555', 'โอเค', 'ครับ', 'ค่ะ', 'เยี่ยมเลย', 'อากาศดี' -> ตอบ '[NO_REPLY]'\n" +
+    "   - คำขอบคุณ หรือคำตอบรับ: เช่น 'ขอบคุณครับ', 'ขอบคุณมาก', 'รับทราบครับ', 'ได้ครับผม' -> ตอบ '[NO_REPLY]'\n\n" +
+    "2. ข้อความที่บ่งบอกว่า 'กำลังคุยกับแอดมินคน หรือกำลังทำธุรกรรม' (Admin Chatting):\n" +
+    "   - เช่น 'เอาคอร์ท 2 ครับพี่', 'โอนแล้วครับ', 'ส่งสลิปแล้ว', 'ตามที่คุยกับพี่บาส', 'รอแป๊บนะครับ', 'ติดต่อแอดมิน'\n" +
+    "   -> ให้ตอบคำว่า '[ADMIN_CHATTING]' เพียงคำเดียวเท่านั้น เพื่อหลีกทางให้แอดมินคุยต่อ\n\n" +
+    "3. ข้อความที่เป็น 'ประโยคคำถามจริงๆ (Inquiry)' เท่านั้น ที่คุณจะตอบ:\n" +
+    "   - ต้องมีเจตนาถามข้อมูลที่ชัดเจน เช่น มีคำแสดงคำถาม 'ไหม', 'มั้ย', 'กี่โมง', 'เท่าไหร่', 'เท่าไร', 'มี...ไหม', 'ว่างไหม', 'เปิดไหม', 'ขอสอบถาม...', 'อยากทราบ...', 'รบกวนถาม...', หรือมีเครื่องหมายคำถาม '?'\n" +
+    "   - ให้อ้างอิงคำตอบจากคู่มือ FAQ ด้านล่างนี้เป็นหลัก:\n" +
     (faqKnowledge || "ไม่มีข้อมูลในคู่มือ") + "\n\n" +
-    "3. หากเป็นคำถามเกี่ยวกับสนามที่ไม่มีในคู่มือ FAQ: ให้ตอบอย่างสุภาพว่า 'ในส่วนนี้ขออนุญาตส่งต่อเรื่องให้แอดมินตรวจสอบข้อมูลก่อนนะครับ เดี๋ยวแอดมินจะรีบติดต่อกลับครับ'\n" +
-    "4. หากข้อมูลในคู่มือมี 'แนบรูป:' หรือ 'แนบPDF:' ที่ตรงกับคำถาม ให้ใส่แท็ก [IMAGE: ลิงก์รูป] หรือ [PDF: ลิงก์PDF] ต่อท้ายคำตอบ\n" +
-    "5. รักษาความยาวของคำตอบให้กระชับ ครบถ้วน อ่านง่ายบนหน้าจอมือถือ และถ้าเห็นว่าคำถามใกล้เคียงกับของเดิมไม่ต้องตอบรอให้แอดมินมาตอบเอง\n" +
-    "6. ทุกข้อความที่ตอบ (ยกเว้น [NO_REPLY]) ให้ขึ้นบรรทัดใหม่แล้วลงท้ายด้วย: '\n\n(ตอบกลับอัตโนมัติโดยน้องสแลมมี่)' เสมอ";
+    "4. หากเป็นคำถามเกี่ยวกับสนามที่ไม่มีในคู่มือ FAQ: ให้ตอบอย่างสุภาพว่า 'ในส่วนนี้ขออนุญาตส่งต่อเรื่องให้แอดมินตรวจสอบข้อมูลก่อนนะครับ เดี๋ยวแอดมินจะรีบติดต่อกลับครับ'\n" +
+    "5. หากข้อมูลในคู่มือมี 'แนบรูป:' หรือ 'แนบPDF:' ที่ตรงกับคำถาม ให้ใส่แท็ก [IMAGE: ลิงก์รูป] หรือ [PDF: ลิงก์PDF] ต่อท้ายคำตอบ\n" +
+    "6. รักษาความยาวของคำตอบให้กระชับ ครบถ้วน อ่านง่ายบนหน้าจอมือถือ\n" +
+    "7. ทุกข้อความที่ตอบ (ยกเว้น [NO_REPLY] และ [ADMIN_CHATTING]) ให้ขึ้นบรรทัดใหม่แล้วลงท้ายด้วย: '\n\n(ตอบกลับอัตโนมัติโดยน้องสแลมมี่)' เสมอ";
 
   const payload = {
     systemInstruction: {
@@ -2477,7 +2619,7 @@ function askGeminiAi(userMessage, faqKnowledge) {
       }
     ],
     generationConfig: {
-      temperature: 0.2, // ลดความฟุ้งซ่านเพื่อให้แยกแยะคำถามได้แม่นยำ
+      temperature: 0.0, // ปรับเป็น 0.0 เพื่อให้ AI ตัดสินใจอย่างเด็ดขาดตามกฎเหล็ก ไม่แต่งเติมหรือตอบประโยคบอกเล่า
       maxOutputTokens: 1000
     }
   };
@@ -2512,6 +2654,11 @@ function askGeminiAi(userMessage, faqKnowledge) {
           // หาก AI ประเมินว่าไม่ใช่คำถาม ให้คืนค่าว่างเพื่อไม่ส่งข้อความหาลูกค้า
           if (reply.includes("[NO_REPLY]")) {
             return "";
+          }
+
+          // หาก AI ประเมินว่าลูกค้ากำลังคุยกับแอดมิน ให้ส่งโค้ดสั่งพัก 15 นาที
+          if (reply.includes("[ADMIN_CHATTING]")) {
+            return "[ADMIN_CHATTING]";
           }
           
           if (!reply.includes("น้องสแลมมี่")) {
