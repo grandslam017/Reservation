@@ -684,7 +684,7 @@
           <div class="kpi-card cash">
             <span class="kpi-title">เงินสดและธนาคาร (Cash & Bank)</span>
             <div id="kpiCash" class="kpi-value" style="color: #60a5fa;">฿0.00</div>
-            <span class="kpi-sub">ttb, SCB, พร้อมเพย์, เงินสด</span>
+            <span class="kpi-sub">SCB (หลัก), บัญชีธนาคารอื่นๆ, เงินสด</span>
           </div>
           <div class="kpi-card debt">
             <span class="kpi-title">เงินกู้และเงินกรรมการ (Loans)</span>
@@ -716,6 +716,41 @@
             <div style="height: 320px; position: relative; display: flex; align-items: center; justify-content: center;">
               <canvas id="expenseChart"></canvas>
             </div>
+          </div>
+        </div>
+
+        <!-- Daily Revenue Summary Table -->
+        <div class="glass-panel" style="padding: 1.5rem;">
+          <div class="panel-header" style="margin-bottom: 1rem; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.75rem;">
+            <div>
+              <div class="panel-title"><i class="fa-solid fa-calendar-check"></i> ตารางสรุปรายได้แต่ละวัน (แยกช่วงเวลา)</div>
+              <span id="dailyRevSummarySub" class="text-secondary" style="font-size: 0.85rem;">สรุปรายได้ค่าเช่าสนามช่วง 08.00-16.00 น. และ 16.00-23.00 น. รายวัน</span>
+            </div>
+            <div style="display: flex; align-items: center; gap: 0.5rem;">
+              <button id="btnToggleDailyRevSort" type="button" onclick="toggleDailyRevenueSort()" style="background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); color: var(--text-primary); padding: 0.4rem 0.75rem; border-radius: 8px; cursor: pointer; font-size: 0.82rem; font-family: inherit;">
+                <i class="fa-solid fa-arrow-up-short-wide"></i> เรียงวันที่: เก่า → ใหม่
+              </button>
+            </div>
+          </div>
+          <div style="overflow-x: auto; max-height: 480px; overflow-y: auto;">
+            <table class="acc-table" style="margin-top: 0;">
+              <thead style="position: sticky; top: 0; background: #1e293b; z-index: 2;">
+                <tr>
+                  <th>วันที่</th>
+                  <th style="text-align: center;">08.00-16.00 น. (ชม.)</th>
+                  <th style="text-align: right;">รายได้ 08.00-16.00 น.</th>
+                  <th style="text-align: center;">16.00-23.00 น. (ชม.)</th>
+                  <th style="text-align: right;">รายได้ 16.00-23.00 น.</th>
+                  <th style="text-align: center;">โปรโมชั่น (ชม.)</th>
+                  <th style="text-align: right;">รายได้โปรโมชั่น</th>
+                  <th style="text-align: right;">รายได้อื่นๆ</th>
+                  <th style="text-align: right;">ยอดเงินรวม</th>
+                  <th style="text-align: center;">เอกสาร</th>
+                </tr>
+              </thead>
+              <tbody id="dailyRevenueTableBody"></tbody>
+              <tfoot id="dailyRevenueTableFoot"></tfoot>
+            </table>
           </div>
         </div>
       </div>
@@ -884,11 +919,11 @@
                     <td id="bsCashOnHand" style="text-align: right;">฿0.00</td>
                   </tr>
                   <tr>
-                    <td style="padding-left: 1.5rem;"><span class="badge-code">1102</span> เงินฝากธนาคาร ttb (รับโอนหลัก)</td>
+                    <td style="padding-left: 1.5rem;"><span class="badge-code">1102</span> เงินฝากธนาคาร SCB (รับโอนหลัก)</td>
                     <td id="bsBankTtb" style="text-align: right;">฿0.00</td>
                   </tr>
                   <tr>
-                    <td style="padding-left: 1.5rem;"><span class="badge-code">1103</span> เงินฝากธนาคาร SCB & พร้อมเพย์</td>
+                    <td style="padding-left: 1.5rem;"><span class="badge-code">1103</span> บัญชีธนาคารอื่นๆ</td>
                     <td id="bsBankOther" style="text-align: right;">฿0.00</td>
                   </tr>
                   <tr>
@@ -1481,8 +1516,8 @@
                   </optgroup>
                   <optgroup label="หมวด 1: สินทรัพย์ & ธนาคาร (Assets & Cash)">
                     <option value="1101">1101 - เงินสดในมือ (Cash on Hand)</option>
-                    <option value="1102">1102 - เงินฝากธนาคาร ttb (บัญชีหลักรับโอน)</option>
-                    <option value="1103">1103 - เงินฝากธนาคาร SCB & พร้อมเพย์</option>
+                    <option value="1102">1102 - เงินฝากธนาคาร SCB (รับโอนหลัก)</option>
+                    <option value="1103">1103 - บัญชีธนาคารอื่นๆ</option>
                     <option value="1105">1105 - ลูกหนี้การค้า (Accounts Receivable: AR)</option>
                     <option value="1106">1106 - ลูกหนี้เงินยืมกรรมการ (Loans to Director)</option>
                     <option value="1201">1201 - สิ่งปลูกสร้างและโครงสร้างสนามเทนนิส</option>
@@ -1666,8 +1701,8 @@
     const CHART_OF_ACCOUNTS = {
       // หมวด 1: สินทรัพย์
       "1101": { code: "1101", name: "เงินสดในมือ (Cash on Hand)", type: "asset", sub: "cash" },
-      "1102": { code: "1102", name: "เงินฝากธนาคาร ttb (รับโอนสลิปหลัก)", type: "asset", sub: "bank" },
-      "1103": { code: "1103", name: "เงินฝากธนาคาร SCB & พร้อมเพย์", type: "asset", sub: "bank" },
+      "1102": { code: "1102", name: "เงินฝากธนาคาร SCB (รับโอนหลัก)", type: "asset", sub: "bank" },
+      "1103": { code: "1103", name: "บัญชีธนาคารอื่นๆ", type: "asset", sub: "bank" },
       "1105": { code: "1105", name: "ลูกหนี้การค้า (Accounts Receivable: AR)", type: "asset", sub: "ar" },
       "1106": { code: "1106", name: "ลูกหนี้เงินยืมกรรมการ (Loans to Director)", type: "asset", sub: "loan_to_dir" },
       "1107": { code: "1107", name: "ภาษีซื้อ (Input VAT)", type: "asset", sub: "input_vat" },
@@ -1955,6 +1990,78 @@
       };
     }
 
+    function getAccSlotPrice(slotString) {
+      if (!slotString || typeof slotString !== 'string') return 0;
+      const startHourStr = slotString.split(' - ')[0];
+      const startHour = parseInt(startHourStr.split(':')[0], 10);
+      if (isNaN(startHour)) return 0;
+      return (startHour >= 8 && startHour < 16) ? 250 : 350;
+    }
+
+    function getAccPlayedBookingInfo(b) {
+      const slotStr = String(b.time_slot || b.slot || '');
+      let slotHours = 1;
+      let startHr = 8;
+      const slotMatch = slotStr.match(/(\d{1,2}):\d{2}\s*-\s*(\d{1,2}):\d{2}/);
+      if (slotMatch) {
+        const parsedStart = parseInt(slotMatch[1], 10);
+        const parsedEnd = parseInt(slotMatch[2], 10);
+        if (!isNaN(parsedStart)) startHr = parsedStart;
+        if (!isNaN(parsedStart) && !isNaN(parsedEnd) && parsedEnd > parsedStart) {
+          slotHours = parsedEnd - parsedStart;
+        }
+      }
+
+      const rawFee = parseFloat(b.fee);
+      const notes = String(b.admin_notes || b.adminNotes || '').toLowerCase();
+      const isPromoNote = notes.includes('โปร') || notes.includes('ครึ่งราคา') || notes.includes('promo');
+
+      if (!isNaN(rawFee) && ((isPromoNote && rawFee >= 0) || (rawFee > 0 && rawFee !== 250 && rawFee !== 350))) {
+        const unitRate = slotHours > 0 ? Math.round((rawFee / slotHours) * 100) / 100 : rawFee;
+        return {
+          amount: rawFee,
+          slotPeriod: 'promo',
+          slotHours: slotHours,
+          unitRate: unitRate,
+          slotStr: slotStr
+        };
+      }
+
+      const isDay = (startHr >= 8 && startHr < 16);
+      const stdRate = isDay ? 250 : 350;
+      return {
+        amount: stdRate * slotHours,
+        slotPeriod: isDay ? 'day' : 'night',
+        slotHours: slotHours,
+        unitRate: stdRate,
+        slotStr: slotStr
+      };
+    }
+
+    async function fetchAllRowsFromSupabase(tableName, orderCol, ascending = true) {
+      const allData = [];
+      const pageSize = 1000;
+      let page = 0;
+
+      while (true) {
+        const from = page * pageSize;
+        const to = from + pageSize - 1;
+        let query = supabaseClient.from(tableName).select('*');
+        if (orderCol) {
+          query = query.order(orderCol, { ascending });
+        }
+        const { data: pageData, error } = await query.range(from, to);
+        if (error) throw error;
+
+        if (!pageData || pageData.length === 0) break;
+        allData.push(...pageData);
+        if (pageData.length < pageSize) break;
+        page++;
+      }
+
+      return allData;
+    }
+
     async function loadFinancialData() {
       if (!supabaseClient) {
         alert("ไม่พบค่าการเชื่อมต่อฐานข้อมูล Supabase");
@@ -1962,31 +2069,29 @@
       }
 
       try {
-        // 1. ดึงข้อมูลธุรกรรมจาก Supabase transactions
-        const { data: txData, error: txError } = await supabaseClient
-          .from('transactions')
-          .select('*')
-          .order('transaction_date', { ascending: false });
+        // 1. ดึงข้อมูลธุรกรรมทั้งหมดจาก Supabase transactions (แบ่งหน้าทีละ 1,000 แถว เพื่อไม่ให้ติดขีดจำกัด API)
+        const txData = await fetchAllRowsFromSupabase('transactions', 'id', true);
 
-        if (txError) throw txError;
-
-        // 2. ดึงข้อมูลการจองจริงจาก Supabase bookings (เพื่อให้ยอดรายได้ค่าบริการสนามตรงกับ Admin Dashboard 100%)
+        // 2. ดึงข้อมูลการจองทั้งหมดจาก Supabase bookings (แบ่งหน้าทีละ 1,000 แถว เพื่อไม่ให้ข้อมูลเดือนล่าสุดหาย)
         let bData = [];
         try {
-          const { data: bookingsData, error: bError } = await supabaseClient
-            .from('bookings')
-            .select('*');
-          if (!bError && bookingsData) {
-            bData = bookingsData;
-          }
+          bData = await fetchAllRowsFromSupabase('bookings', 'id', true);
         } catch (bErr) {
           console.warn("Could not load bookings from Supabase:", bErr);
         }
 
-        // 3. กรองเฉพาะการจองที่ยืนยันแล้ว และไม่ถูกยกเลิก ไม่ติดสถานะฝนตก (Rainout)
+        // 3. กรองเฉพาะการจองที่ยืนยันแล้ว และไม่ถูกยกเลิก ไม่ติดสถานะฝนตก (Rainout) และไม่รวมแถวตั้งค่าระบบ
         const activeCourtRentalTxs = (bData || [])
           .filter(b => {
             if (b.status === 'cancelled' || b.status === 'pending_hold') return false;
+            const isSystemRow = (
+              b.id === '00000000-0000-0000-0000-000000000001' ||
+              b.id === '00000000-0000-0000-0000-000000000002' ||
+              b.id === '00000000-0000-0000-0000-000000000003' ||
+              b.time_slot === 'config' || b.time_slot === 'notepad' || b.time_slot === 'booking_notice' ||
+              (b.booking_date && String(b.booking_date).startsWith('1970-01-01'))
+            );
+            if (isSystemRow) return false;
             const isRain = b.is_rainout || (b.admin_notes || '').includes('[ฝนตก]') || (b.admin_notes || '').includes('[🌧️]');
             return !isRain;
           })
@@ -1997,13 +2102,17 @@
               if (typeof rawDate === 'string') dateStr = rawDate.split('T')[0].trim();
               else if (rawDate instanceof Date) dateStr = rawDate.toISOString().split('T')[0];
             }
+            const info = getAccPlayedBookingInfo(b);
             return {
               id: 'tx_b_' + b.id,
               transaction_date: dateStr,
               type: 'income',
               category: '4101',
-              amount: parseFloat(b.fee) || 0,
-              description: `ค่าเช่าสนาม: คุณ ${b.customer_name || b.name || ''} (${b.time_slot || b.slot || ''})` + (b.require_coach || b.requireCoach ? ' (+โค้ช)' : ''),
+              amount: info.amount,
+              slot_period: info.slotPeriod,
+              slot_hours: info.slotHours,
+              slot_unit_rate: info.unitRate,
+              description: `ค่าเช่าสนาม: คุณ ${b.customer_name || b.name || ''} (${info.slotStr})` + (b.require_coach || b.requireCoach ? ' (+โค้ช)' : ''),
               booking_id: b.id
             };
           });
@@ -2013,12 +2122,19 @@
           const nonCourtTxs = (txData || []).filter(tx => {
             const cat = String(tx.category || '').toLowerCase();
             const desc = String(tx.description || '').toLowerCase();
-            return cat !== 'court rental' && cat !== 'court_rental' && !cat.startsWith('4101') && !desc.startsWith('ค่าเช่าสนาม:');
+            return cat !== 'court rental' && cat !== 'court_rental' && cat !== 'ค่าเช่าสนาม' && !cat.startsWith('4101') && !desc.startsWith('ค่าเช่าสนาม:');
           });
           state.transactions = [...activeCourtRentalTxs, ...nonCourtTxs];
         } else {
           state.transactions = txData || [];
         }
+
+        // เรียงลำดับวันที่จากล่าสุดไปเก่าสุดเพื่อให้สมุดรายวันแยกประเภท (Ledger) แสดงผลเป็นระเบียบ
+        state.transactions.sort((a, b) => {
+          const da = String(a.transaction_date || '').split('T')[0];
+          const db = String(b.transaction_date || '').split('T')[0];
+          return db.localeCompare(da);
+        });
         
         const configRow = (txData || []).find(tx => tx.description === '__ACCOUNTING_CONFIG__');
         if (configRow) {
@@ -2228,10 +2344,237 @@
       document.getElementById('kpiTaxTotal').textContent = formatCurrency(tax);
 
       renderDashboardCharts(filtered, periodDeprec, isMonthly);
+      renderDailyRevenueTable(filtered);
+    }
+
+    let dailyRevenueSortAsc = true;
+    let currentDailyRevenueMap = {};
+
+    function toggleDailyRevenueSort() {
+      dailyRevenueSortAsc = !dailyRevenueSortAsc;
+      const btn = document.getElementById('btnToggleDailyRevSort');
+      if (btn) {
+        btn.innerHTML = dailyRevenueSortAsc
+          ? '<i class="fa-solid fa-arrow-up-short-wide"></i> เรียงวันที่: เก่า → ใหม่'
+          : '<i class="fa-solid fa-arrow-down-wide-short"></i> เรียงวันที่: ใหม่ → เก่า';
+      }
+      renderDailyRevenueTable(getFilteredTransactions());
+    }
+
+    function openDailyDocFromSummary(dateStr) {
+      const row = currentDailyRevenueMap[dateStr];
+      if (!row) return;
+
+      switchTab('documents');
+
+      const items = [];
+      if (row.dayHours > 0) {
+        items.push({
+          desc: 'ค่าบริการสนามเทนนิส ช่วงเวลา 08.00-16.00',
+          qty: row.dayHours,
+          unit: 'ชม.',
+          price: 250,
+          discount: 0
+        });
+      }
+      if (row.nightHours > 0) {
+        items.push({
+          desc: 'ค่าบริการสนามเทนนิส ช่วงเวลา 16.00-23.00',
+          qty: row.nightHours,
+          unit: 'ชม.',
+          price: 350,
+          discount: 0
+        });
+      }
+      const promoRates = Object.keys(row.promoByRate || {}).sort((a, b) => parseFloat(a) - parseFloat(b));
+      promoRates.forEach(rateKey => {
+        const p = row.promoByRate[rateKey];
+        if (p && p.hours > 0) {
+          items.push({
+            desc: `โปรโมชั่น ค่าบริการสนามเทนนิส (${formatNumber(p.rate)} บาท/ชม.)`,
+            qty: p.hours,
+            unit: 'ชม.',
+            price: p.rate,
+            discount: 0
+          });
+        }
+      });
+      if (row.otherAmt > 0) {
+        items.push({
+          desc: 'รายได้อื่นๆ / ค่าบริการเพิ่มเติม',
+          qty: 1,
+          unit: 'รายการ',
+          price: row.otherAmt,
+          discount: 0
+        });
+      }
+
+      if (items.length === 0) {
+        items.push({ desc: 'ค่าบริการสนามเทนนิส ช่วงเวลา 08.00-16.00', qty: 0, unit: 'ชม.', price: 250, discount: 0 });
+      }
+
+      state.activeDoc.date = dateStr;
+      state.activeDoc.dueDate = dateStr;
+      const dateCompact = dateStr.replace(/-/g, '');
+      state.activeDoc.docNo = (state.activeDoc.type === 'receipt' ? `R.${dateCompact}` : dateCompact);
+      state.activeDoc.customer = { name: '', taxId: '', branch: 'สำนักงานใหญ่', address: '', phone: '' };
+      state.activeDoc.items = items;
+      state.activeDoc.tradeDiscount = 0;
+      state.activeDoc.vatChoice = 'none';
+      state.activeDoc.whtChoice = 'none';
+
+      const edDocDate = document.getElementById('edDocDate');
+      if (edDocDate) edDocDate.value = dateStr;
+      const edDocDueDate = document.getElementById('edDocDueDate');
+      if (edDocDueDate) edDocDueDate.value = dateStr;
+      const edDocNo = document.getElementById('edDocNo');
+      if (edDocNo) edDocNo.value = state.activeDoc.docNo;
+      const edCustName = document.getElementById('edCustName');
+      if (edCustName) edCustName.value = '';
+      const edCustTaxId = document.getElementById('edCustTaxId');
+      if (edCustTaxId) edCustTaxId.value = '';
+      const edCustAddress = document.getElementById('edCustAddress');
+      if (edCustAddress) edCustAddress.value = '';
+      const edTradeDiscount = document.getElementById('edTradeDiscount');
+      if (edTradeDiscount) edTradeDiscount.value = 0;
+      const edVatChoice = document.getElementById('edVatChoice');
+      if (edVatChoice) edVatChoice.value = 'none';
+      const edWhtChoice = document.getElementById('edWhtChoice');
+      if (edWhtChoice) edWhtChoice.value = 'none';
+
+      renderDocItemsEditor();
+      updateDocPreview();
+    }
+
+    function renderDailyRevenueTable(filteredTx) {
+      const tbody = document.getElementById('dailyRevenueTableBody');
+      const tfoot = document.getElementById('dailyRevenueTableFoot');
+      const subEl = document.getElementById('dailyRevSummarySub');
+      if (!tbody || !tfoot) return;
+
+      const dailyMap = {};
+
+      (filteredTx || []).forEach(tx => {
+        const acc = getTransactionAccount(tx);
+        if (acc.type !== 'income') return;
+
+        const dateStr = String(tx.transaction_date || '').split('T')[0].trim();
+        if (!dateStr) return;
+
+        if (!dailyMap[dateStr]) {
+          dailyMap[dateStr] = {
+            date: dateStr,
+            dayHours: 0,
+            dayAmt: 0,
+            nightHours: 0,
+            nightAmt: 0,
+            promoHours: 0,
+            promoAmt: 0,
+            promoByRate: {},
+            otherAmt: 0,
+            totalAmt: 0
+          };
+        }
+
+        const amt = parseFloat(tx.amount) || 0;
+        const row = dailyMap[dateStr];
+
+        if (acc.code === '4101' && tx.slot_period) {
+          const hrs = parseFloat(tx.slot_hours) || 1;
+          if (tx.slot_period === 'day') {
+            row.dayHours += hrs;
+            row.dayAmt += amt;
+          } else if (tx.slot_period === 'night') {
+            row.nightHours += hrs;
+            row.nightAmt += amt;
+          } else if (tx.slot_period === 'promo') {
+            row.promoHours += hrs;
+            row.promoAmt += amt;
+            const rateKey = String(tx.slot_unit_rate || (hrs > 0 ? amt / hrs : amt));
+            if (!row.promoByRate[rateKey]) {
+              row.promoByRate[rateKey] = { rate: parseFloat(rateKey) || amt, hours: 0, amt: 0 };
+            }
+            row.promoByRate[rateKey].hours += hrs;
+            row.promoByRate[rateKey].amt += amt;
+          }
+        } else {
+          row.otherAmt += amt;
+        }
+        row.totalAmt += amt;
+      });
+
+      currentDailyRevenueMap = dailyMap;
+
+      const rows = Object.values(dailyMap).sort((a, b) => {
+        return dailyRevenueSortAsc ? a.date.localeCompare(b.date) : b.date.localeCompare(a.date);
+      });
+
+      if (rows.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="10" style="text-align: center; color: var(--text-secondary); padding: 2rem;">ไม่มีข้อมูลรายรับในช่วงเวลาที่เลือก</td></tr>';
+        tfoot.innerHTML = '';
+        if (subEl) subEl.textContent = 'ไม่มีรายการรายรับในช่วงเวลาที่เลือก';
+        return;
+      }
+
+      let totDayHrs = 0, totDayAmt = 0, totNightHrs = 0, totNightAmt = 0, totPromoHrs = 0, totPromoAmt = 0, totOtherAmt = 0, totAllAmt = 0;
+
+      tbody.innerHTML = rows.map(r => {
+        totDayHrs += r.dayHours;
+        totDayAmt += r.dayAmt;
+        totNightHrs += r.nightHours;
+        totNightAmt += r.nightAmt;
+        totPromoHrs += r.promoHours;
+        totPromoAmt += r.promoAmt;
+        totOtherAmt += r.otherAmt;
+        totAllAmt += r.totalAmt;
+
+        const dParts = r.date.split('-');
+        const formattedDate = dParts.length === 3 ? `${dParts[2]}/${dParts[1]}/${dParts[0].slice(-2)}` : r.date;
+
+        return `
+          <tr>
+            <td style="font-weight: 600; white-space: nowrap;">${formattedDate}</td>
+            <td style="text-align: center; color: #38bdf8;">${r.dayHours} ชม.</td>
+            <td style="text-align: right; color: #38bdf8;">${formatCurrency(r.dayAmt)}</td>
+            <td style="text-align: center; color: #a78bfa;">${r.nightHours} ชม.</td>
+            <td style="text-align: right; color: #a78bfa;">${formatCurrency(r.nightAmt)}</td>
+            <td style="text-align: center; color: ${r.promoHours > 0 ? '#f472b6' : 'var(--text-secondary)'};">${r.promoHours} ชม.</td>
+            <td style="text-align: right; color: ${r.promoAmt > 0 ? '#f472b6' : 'var(--text-secondary)'};">${formatCurrency(r.promoAmt)}</td>
+            <td style="text-align: right; color: ${r.otherAmt > 0 ? '#fbbf24' : 'var(--text-secondary)'};">${formatCurrency(r.otherAmt)}</td>
+            <td style="text-align: right; font-weight: 700; color: #10b981;">${formatCurrency(r.totalAmt)}</td>
+            <td style="text-align: center;">
+              <button type="button" onclick="openDailyDocFromSummary('${r.date}')" style="background: rgba(56,189,248,0.12); color: #38bdf8; border: 1px solid rgba(56,189,248,0.3); padding: 0.25rem 0.55rem; border-radius: 6px; cursor: pointer; font-size: 0.78rem; font-family: inherit; white-space: nowrap;">
+                <i class="fa-solid fa-file-invoice"></i> ออกบิล
+              </button>
+            </td>
+          </tr>
+        `;
+      }).join('');
+
+      tfoot.innerHTML = `
+        <tr style="font-weight: 700; background: rgba(16, 185, 129, 0.08); border-top: 2px solid rgba(16, 185, 129, 0.3);">
+          <td>รวมทั้งหมด (${rows.length} วัน)</td>
+          <td style="text-align: center; color: #38bdf8;">${totDayHrs} ชม.</td>
+          <td style="text-align: right; color: #38bdf8;">${formatCurrency(totDayAmt)}</td>
+          <td style="text-align: center; color: #a78bfa;">${totNightHrs} ชม.</td>
+          <td style="text-align: right; color: #a78bfa;">${formatCurrency(totNightAmt)}</td>
+          <td style="text-align: center; color: #f472b6;">${totPromoHrs} ชม.</td>
+          <td style="text-align: right; color: #f472b6;">${formatCurrency(totPromoAmt)}</td>
+          <td style="text-align: right; color: #fbbf24;">${formatCurrency(totOtherAmt)}</td>
+          <td style="text-align: right; color: #10b981;">${formatCurrency(totAllAmt)}</td>
+          <td></td>
+        </tr>
+      `;
+
+      if (subEl) {
+        subEl.textContent = `พบ ${rows.length} วันที่มีรายได้ | 08.00-16.00: ${totDayHrs} ชม. (${formatCurrency(totDayAmt)}) | 16.00-23.00: ${totNightHrs} ชม. (${formatCurrency(totNightAmt)}) | โปรโมชั่น: ${totPromoHrs} ชม. (${formatCurrency(totPromoAmt)})`;
+      }
     }
 
     function renderDashboardCharts(filteredTx, periodDeprec, isMonthly) {
-      const year = parseInt(document.getElementById('accYearFilter').value);
+      const yearVal = document.getElementById('accYearFilter').value;
+      const parsedYear = parseInt(yearVal, 10);
+      const safeYear = !isNaN(parsedYear) ? parsedYear : new Date().getFullYear();
       const monthVal = document.getElementById('accMonthFilter').value;
       
       const ctxMonthly = document.getElementById('monthlyChart')?.getContext('2d');
@@ -2242,8 +2585,11 @@
           // Yearly View: 12 Months
           const monthlyData = Array(12).fill(0).map(() => ({ rev: 0, exp: 0 }));
           filteredTx.forEach(tx => {
-            const date = new Date(tx.transaction_date);
-            const m = date.getMonth();
+            if (!tx.transaction_date) return;
+            const parts = String(tx.transaction_date).split('T')[0].split('-');
+            if (parts.length < 2) return;
+            const m = parseInt(parts[1], 10) - 1;
+            if (m < 0 || m > 11) return;
             const amt = parseFloat(tx.amount) || 0;
             const acc = getTransactionAccount(tx);
             if (acc.type === 'income') monthlyData[m].rev += amt;
@@ -2274,12 +2620,14 @@
           });
         } else {
           // Monthly View: Days 1 to 31
-          const daysInMonth = new Date(year, parseInt(monthVal), 0).getDate();
+          const daysInMonth = new Date(safeYear, parseInt(monthVal, 10), 0).getDate();
           const dailyData = Array(daysInMonth).fill(0).map(() => ({ rev: 0, exp: 0 }));
           
           filteredTx.forEach(tx => {
-            const date = new Date(tx.transaction_date);
-            const dayIdx = date.getDate() - 1;
+            if (!tx.transaction_date) return;
+            const parts = String(tx.transaction_date).split('T')[0].split('-');
+            if (parts.length < 3) return;
+            const dayIdx = parseInt(parts[2], 10) - 1;
             if (dayIdx >= 0 && dayIdx < daysInMonth) {
               const amt = parseFloat(tx.amount) || 0;
               const acc = getTransactionAccount(tx);
@@ -3001,7 +3349,7 @@
           <tr class="tfoot-row">
             <td colspan="3" rowspan="${extraRowsCount}" style="vertical-align: middle;">
               <span>จำนวนเงินตัวอักษร:</span>
-              <span class="font-bold" style="margin-left: 6px;">""${thaiBaht}""</span>
+              <span class="font-bold" style="margin-left: 6px;">${thaiBaht}</span>
               ${remarks ? `<div style="font-size: 11px; font-weight: normal; margin-top: 8px; color: #333333;"><strong>หมายเหตุ:</strong> ${escapeHtml(remarks)}</div>` : ''}
             </td>
             <td class="text-right font-bold">รวมเป็นเงิน:</td>
@@ -3040,7 +3388,7 @@
           <tr class="tfoot-row">
             <td colspan="3" style="vertical-align: middle;">
               <span>จำนวนเงินตัวอักษร:</span>
-              <span class="font-bold" style="margin-left: 6px;">""${thaiBaht}""</span>
+              <span class="font-bold" style="margin-left: 6px;">${thaiBaht}</span>
             </td>
             <td class="text-right font-bold" style="vertical-align: middle;">ยอดรวมทั้งหมด:</td>
             <td class="text-right font-bold" style="font-size: 15px; vertical-align: middle;">${formatNumber(totals.grandTotal)}</td>

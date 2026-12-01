@@ -528,6 +528,25 @@ function getSlotPrice(slotString) {
   }
 }
 
+/**
+ * Computes effective court rental revenue from actual played slot unless booking has a promotion price.
+ * Standard-rate bookings (rateDay/rateNight) reflect actual time_slot used, even after cross-tier reschedules.
+ */
+function getEffectivePlayedFee(booking) {
+  if (!booking) return 0;
+  const rawFee = parseFloat(booking.fee);
+  const rateDay = parseFloat(state.config.rateDay) || 250;
+  const rateNight = parseFloat(state.config.rateNight) || 350;
+  const notes = String(booking.adminNotes || booking.admin_notes || '').toLowerCase();
+  const isPromoNote = notes.includes('โปร') || notes.includes('ครึ่งราคา') || notes.includes('promo');
+
+  if (!isNaN(rawFee) && ((isPromoNote && rawFee >= 0) || (rawFee > 0 && rawFee !== rateDay && rawFee !== rateNight))) {
+    return rawFee;
+  }
+  const slotStr = booking.slot || booking.time_slot || '';
+  return slotStr ? getSlotPrice(slotStr) : (!isNaN(rawFee) ? rawFee : 0);
+}
+
 // Helper: Calculate total fee for current selections
 function calculateTotalFee() {
   let total = 0;
@@ -2913,7 +2932,7 @@ function renderAdminDashboard() {
       date: b.date,
       type: 'income',
       category: 'Court Rental',
-      amount: parseFloat(b.fee) || 0,
+      amount: getEffectivePlayedFee(b),
       description: `ค่าเช่าสนาม: คุณ ${b.name || ''} (${b.slot || ''})`,
       bookingId: b.id
     }));
@@ -2968,7 +2987,7 @@ function renderAdminDashboard() {
   filteredBookingsForMetrics.forEach(b => {
     const isRain = b.isRainout || (b.adminNotes || '').includes('[ฝนตก]') || (b.adminNotes || '').includes('[🌧️]');
     if (!isRain) {
-      courtRentalRevenue += parseFloat(b.fee) || 0;
+      courtRentalRevenue += getEffectivePlayedFee(b);
     }
   });
 
@@ -3832,7 +3851,7 @@ function getCombinedTransactions() {
       date: b.date,
       type: 'income',
       category: 'Court Rental',
-      amount: parseFloat(b.fee) || 0,
+      amount: getEffectivePlayedFee(b),
       description: `ค่าเช่าสนาม: คุณ ${b.name || ''} (${b.slot || ''})`,
       bookingId: b.id
     }));
