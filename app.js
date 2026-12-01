@@ -2309,6 +2309,7 @@ function initBookingWizard() {
       document.getElementById('invoiceAmount').textContent = `${invoiceAmount.toLocaleString()} ฿`;
       
       // Reset Slip UI
+      state.currentSlipFile = null;
       const fileInputEl = document.getElementById('slipUpload') || document.getElementById('slipInput'); if (fileInputEl) fileInputEl.value = '';
       if (document.getElementById('slipValidationLoader')) document.getElementById('slipValidationLoader').style.display = 'none';
       if (document.getElementById('promptPayBox')) document.getElementById('promptPayBox').style.display = 'block';
@@ -2355,9 +2356,9 @@ function initBookingWizard() {
 
         const file = fileInput.files[0];
         
-        // 1. ตรวจสอบขนาดไฟล์รูปถ่ายจากมือถือ (ไม่เกิน 15MB)
-        if (file.size > 15 * 1024 * 1024) {
-          showToast(state.language === 'th' ? 'ขนาดไฟล์รูปภาพห้ามเกิน 15MB' : 'Image size cannot exceed 15MB', 'error');
+        // 1. ตรวจสอบขนาดไฟล์รูปถ่ายจากมือถือ (ไม่เกิน 3MB)
+        if (file.size > 3 * 1024 * 1024) {
+          showToast(state.language === 'th' ? 'ขนาดไฟล์รูปภาพห้ามเกิน 3MB' : 'Image size cannot exceed 3MB', 'error');
           return;
         }
 
@@ -2373,9 +2374,33 @@ function initBookingWizard() {
         isConfirmProcessing = true; // Lock until image compression finishes
         btnConfirmPayment.style.display = 'none';
         document.getElementById('slipValidationLoader').style.display = 'block';
+
+        const handleSlipReadError = () => {
+          isConfirmProcessing = false;
+          if (document.getElementById('slipValidationLoader')) document.getElementById('slipValidationLoader').style.display = 'none';
+          btnConfirmPayment.style.display = 'block';
+          showToast(state.language === 'th' ? 'ไม่สามารถอ่านไฟล์รูปภาพได้ กรุณาลองใหม่' : 'Cannot read image file. Please try again.', 'error');
+        };
+
+        const finalizeSlipReady = (slipFile) => {
+          state.currentSlipFile = slipFile;
+          if (document.getElementById('slipValidationLoader')) document.getElementById('slipValidationLoader').style.display = 'none';
+          receiptNumber = 'R.' + invoiceNumber.replace('INV.', '');
+          document.getElementById('receiptNumber').textContent = receiptNumber;
+          if (document.getElementById('promptPayBox')) document.getElementById('promptPayBox').style.display = 'none';
+          if (document.getElementById('slipUploadGroup')) document.getElementById('slipUploadGroup').style.display = 'none';
+          document.getElementById('receiptBox').style.display = 'block';
+          btnFinishBooking.style.display = 'block';
+          isConfirmProcessing = false; // Unlock only after slip file is 100% ready
+        };
         
         const reader = new FileReader();
+        reader.onerror = handleSlipReadError;
         reader.onloadend = () => {
+          if (!reader.result) {
+            handleSlipReadError();
+            return;
+          }
           const img = new Image();
           img.onload = () => {
             const canvas = document.createElement('canvas');
@@ -2400,29 +2425,29 @@ function initBookingWizard() {
             canvas.height = height;
             const ctx = canvas.getContext('2d');
             ctx.drawImage(img, 0, 0, width, height);
-            
-            if (document.getElementById('slipValidationLoader')) document.getElementById('slipValidationLoader').style.display = 'none';
-            
-            receiptNumber = 'R.' + invoiceNumber.replace('INV.', '');
-            document.getElementById('receiptNumber').textContent = receiptNumber;
-            if (document.getElementById('promptPayBox')) document.getElementById('promptPayBox').style.display = 'none';
-            if (document.getElementById('slipUploadGroup')) document.getElementById('slipUploadGroup').style.display = 'none';
-            document.getElementById('receiptBox').style.display = 'block';
-            btnFinishBooking.style.display = 'block';
-            isConfirmProcessing = false; // Unlock after image is ready
 
-            // Convert canvas content to blob and save for Supabase Storage upload
-            canvas.toBlob((blob) => {
-              state.currentSlipFile = new File([blob], `${receiptNumber}.jpg`, { type: 'image/jpeg' });
-            }, 'image/jpeg', 0.7);
+            receiptNumber = 'R.' + invoiceNumber.replace('INV.', '');
+
+            // Wait for canvas.toBlob to finish before showing btnFinishBooking; fallback to original file (<= 3MB) if blob is null
+            try {
+              canvas.toBlob((blob) => {
+                if (blob) {
+                  let finalFile = blob;
+                  try {
+                    finalFile = new File([blob], `${receiptNumber}.jpg`, { type: 'image/jpeg' });
+                  } catch (fileCtorErr) {
+                    blob.name = `${receiptNumber}.jpg`;
+                  }
+                  finalizeSlipReady(finalFile);
+                } else {
+                  finalizeSlipReady(file);
+                }
+              }, 'image/jpeg', 0.7);
+            } catch (toBlobErr) {
+              finalizeSlipReady(file);
+            }
           };
-          img.onerror = () => {
-            // Unlock on error so user can try again
-            isConfirmProcessing = false;
-            if (document.getElementById('slipValidationLoader')) document.getElementById('slipValidationLoader').style.display = 'none';
-            btnConfirmPayment.style.display = 'block';
-            showToast(state.language === 'th' ? 'ไม่สามารถอ่านไฟล์รูปภาพได้ กรุณาลองใหม่' : 'Cannot read image file. Please try again.', 'error');
-          };
+          img.onerror = handleSlipReadError;
           img.src = reader.result;
         };
         reader.readAsDataURL(file);
@@ -2435,6 +2460,14 @@ function initBookingWizard() {
 
         try {
           const slotsBooked = [...state.selectedSlots]; // Capture slots before they are cleared
+          const fileInputEl = document.getElementById('slipUpload') || document.getElementById('slipInput');
+          const slipFileToUpload = state.currentSlipFile || (fileInputEl && fileInputEl.files && fileInputEl.files[0]) || null;
+
+          if (supabaseClient && !slipFileToUpload) {
+            showToast(state.language === 'th' ? 'ไม่พบไฟล์สลิป กรุณาแนบหลักฐานการโอนเงินใหม่อีกครั้ง' : 'Payment slip file missing. Please re-attach your slip.', 'error');
+            return;
+          }
+
           showToast(translations[state.language].toastGasSyncing, 'info');
 
           const lineIdInput = document.getElementById('custVehicle')?.value.trim() || '';
@@ -2445,14 +2478,15 @@ function initBookingWizard() {
 
           // 1. Upload payment slip to Supabase Storage if file exists
           let slipUrl = '';
-          if (state.currentSlipFile && supabaseClient) {
+          if (slipFileToUpload && supabaseClient) {
             try {
-              const fileExt = state.currentSlipFile.name.split('.').pop() || 'jpg';
+              const rawName = slipFileToUpload.name || `${receiptNumber}.jpg`;
+              const fileExt = rawName.split('.').pop() || 'jpg';
               const timestamp = Date.now();
               const fileName = `${receiptNumber}_${timestamp}.${fileExt}`;
               const { data, error: uploadError } = await supabaseClient.storage
                 .from('slips')
-                .upload(fileName, state.currentSlipFile);
+                .upload(fileName, slipFileToUpload);
 
               if (uploadError) throw uploadError;
 
