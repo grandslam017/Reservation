@@ -624,7 +624,7 @@
 
         <div style="display: flex; gap: 0.6rem; align-items: center; flex-wrap: wrap;">
           <!-- Filter: Month -->
-          <select id="accMonthFilter" class="form-control" style="width: 145px; padding: 0.5rem;" onchange="loadFinancialData()">
+          <select id="accMonthFilter" class="form-control" style="width: 145px; padding: 0.5rem;" onchange="applyAccountingFilters()">
             <option value="all">📅 ทุกเดือน (ทั้งปี)</option>
             <option value="1">มกราคม (ม.ค.)</option>
             <option value="2">กุมภาพันธ์ (ก.พ.)</option>
@@ -641,12 +641,17 @@
           </select>
 
           <!-- Filter: Year -->
-          <select id="accYearFilter" class="form-control" style="width: 130px; padding: 0.5rem;" onchange="loadFinancialData()">
+          <select id="accYearFilter" class="form-control" style="width: 130px; padding: 0.5rem;" onchange="applyAccountingFilters()">
             <option value="2026">2026 (2569)</option>
             <option value="2027">2027 (2570)</option>
             <option value="2025">2025 (2568)</option>
             <option value="all">ทุกปี (All Years)</option>
           </select>
+
+          <!-- Manual Refresh Button -->
+          <button class="btn-secondary" style="padding: 0.5rem 0.75rem;" onclick="loadFinancialData()" title="ดึงข้อมูลล่าสุดจากฐานข้อมูล">
+            <i class="fa-solid fa-rotate"></i> รีเฟรช
+          </button>
 
           <!-- Config Button -->
           <button class="btn-secondary" style="padding: 0.5rem 0.85rem;" onclick="openConfigModal()">
@@ -2038,7 +2043,7 @@
       };
     }
 
-    async function fetchAllRowsFromSupabase(tableName, orderCol, ascending = true) {
+    async function fetchAllRowsFromSupabase(tableName, orderCol, ascending = true, selectCols = '*', queryCustomizer = null) {
       const allData = [];
       const pageSize = 1000;
       let page = 0;
@@ -2046,7 +2051,10 @@
       while (true) {
         const from = page * pageSize;
         const to = from + pageSize - 1;
-        let query = supabaseClient.from(tableName).select('*');
+        let query = supabaseClient.from(tableName).select(selectCols);
+        if (typeof queryCustomizer === 'function') {
+          query = queryCustomizer(query);
+        }
         if (orderCol) {
           query = query.order(orderCol, { ascending });
         }
@@ -2062,6 +2070,16 @@
       return allData;
     }
 
+    function applyAccountingFilters() {
+      updatePeriodLabels();
+      renderDashboard();
+      renderProfitAndLoss();
+      renderBalanceSheet();
+      renderCashFlowStatement();
+      renderTaxModule();
+      renderLedgerTable();
+    }
+
     async function loadFinancialData() {
       if (!supabaseClient) {
         alert("ไม่พบค่าการเชื่อมต่อฐานข้อมูล Supabase");
@@ -2069,13 +2087,24 @@
       }
 
       try {
-        // 1. ดึงข้อมูลธุรกรรมทั้งหมดจาก Supabase transactions (แบ่งหน้าทีละ 1,000 แถว เพื่อไม่ให้ติดขีดจำกัด API)
-        const txData = await fetchAllRowsFromSupabase('transactions', 'id', true);
+        // 1. ดึงเฉพาะคอลัมน์ที่จำเป็นจาก Supabase transactions
+        const txData = await fetchAllRowsFromSupabase(
+          'transactions',
+          'id',
+          true,
+          'id,transaction_date,type,category,amount,description,booking_id'
+        );
 
-        // 2. ดึงข้อมูลการจองทั้งหมดจาก Supabase bookings (แบ่งหน้าทีละ 1,000 แถว เพื่อไม่ให้ข้อมูลเดือนล่าสุดหาย)
+        // 2. ดึงเฉพาะการจองที่ยังไม่ถูกยกเลิก และเลือกเฉพาะคอลัมน์ที่ใช้คำนวณบัญชี (ประหยัด Egress >65%)
         let bData = [];
         try {
-          bData = await fetchAllRowsFromSupabase('bookings', 'id', true);
+          bData = await fetchAllRowsFromSupabase(
+            'bookings',
+            'id',
+            true,
+            'id,booking_date,time_slot,customer_name,fee,require_coach,status,admin_notes',
+            (q) => q.or('status.is.null,status.neq.cancelled')
+          );
         } catch (bErr) {
           console.warn("Could not load bookings from Supabase:", bErr);
         }

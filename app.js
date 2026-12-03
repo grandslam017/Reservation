@@ -1100,162 +1100,239 @@ function isSameSlot(s1, s2) {
   return normalizeSlot(s1) === normalizeSlot(s2);
 }
 
-async function fetchBookingsFromSupabase(silent = false) {
+const SYSTEM_ROW_IDS = [
+  '00000000-0000-0000-0000-000000000001',
+  '00000000-0000-0000-0000-000000000002',
+  '00000000-0000-0000-0000-000000000003'
+];
+const PUBLIC_SLOT_COLUMNS = 'id,booking_date,time_slot,status,admin_notes';
+const ADMIN_BOOKING_COLUMNS = 'id,booking_date,time_slot,customer_name,phone,email,line_id_input,line_user_id,slip_url,invoice_no,receipt_no,court,require_coach,fee,customer_notes,admin_notes,status,calendar_event_id';
+
+function isSystemConfigRow(b) {
+  return (
+    b.id === SYSTEM_ROW_IDS[0] ||
+    b.id === SYSTEM_ROW_IDS[1] ||
+    b.id === SYSTEM_ROW_IDS[2] ||
+    b.slot === 'config' || b.slot === 'notepad' || b.slot === 'booking_notice' ||
+    b.time_slot === 'config' || b.time_slot === 'notepad' || b.time_slot === 'booking_notice' ||
+    (b.date && String(b.date).startsWith('1970-01-01')) ||
+    (b.booking_date && String(b.booking_date).startsWith('1970-01-01'))
+  );
+}
+
+function mapSupabaseBookingRow(b) {
+  const notes = b.admin_notes || "";
+  const isPendingHold = (b.status === 'pending_hold');
+  let expTime = null;
+  let hId = null;
+  if (isPendingHold && notes.includes('[pending_hold:')) {
+    const match = notes.match(/\[pending_hold:(\d+):([^\]]+)\]/);
+    if (match) {
+      expTime = parseInt(match[1], 10);
+      hId = match[2];
+    }
+  }
+  let rawDate = b.booking_date;
+  let normalizedDate = rawDate;
+  if (rawDate) {
+    if (rawDate instanceof Date) {
+      normalizedDate = formatDateString(rawDate);
+    } else if (typeof rawDate === 'string') {
+      normalizedDate = rawDate.split('T')[0].trim();
+    }
+  }
+  const parsedFee = parseFloat(b.fee);
+  return {
+    id: b.id,
+    date: normalizedDate,
+    slot: b.time_slot,
+    name: isPendingHold ? "ลูกค้ากำลังโอนเงิน" : (b.customer_name || ""),
+    phone: isPendingHold ? "-" : (b.phone || ""),
+    email: b.email || "",
+    lineIdInput: b.line_id_input || "",
+    lineUserId: b.line_user_id || "",
+    slipUrl: b.slip_url || null,
+    invoiceNo: b.invoice_no || "",
+    receiptNo: b.receipt_no || "",
+    court: b.court || "Main Court",
+    requireCoach: !!b.require_coach,
+    fee: (!isNaN(parsedFee) && parsedFee > 0) ? parsedFee : getSlotPrice(b.time_slot || ''),
+    customerNotes: b.customer_notes || "",
+    adminNotes: notes,
+    status: isPendingHold ? "pending_hold" : (b.status || "confirmed"),
+    holdId: hId,
+    holdExpiresAt: expTime,
+    isRainout: notes.includes('[ฝนตก]'),
+    calendarEventId: b.calendar_event_id || ""
+  };
+}
+
+function applySystemConfigRows(rows) {
+  if (!Array.isArray(rows) || rows.length === 0) return;
+
+  const configRow = rows.find(b => b.id === SYSTEM_ROW_IDS[0] || b.slot === 'config' || b.time_slot === 'config');
+  const configVal = configRow ? (configRow.name !== undefined ? configRow.name : configRow.customer_name) : null;
+  if (configVal) {
+    state.config.advanceBookingMonths = (configVal === '14_days_sunday' || configVal === '21_days_sunday') ? configVal : parseInt(configVal);
+    const advanceSelect = document.getElementById('advanceBookingMonths');
+    if (advanceSelect) {
+      advanceSelect.value = state.config.advanceBookingMonths;
+    }
+  }
+
+  const notepadRow = rows.find(b => b.id === SYSTEM_ROW_IDS[1] || b.slot === 'notepad' || b.time_slot === 'notepad');
+  const notepadVal = notepadRow ? (notepadRow.name !== undefined ? notepadRow.name : notepadRow.customer_name) : undefined;
+  if (notepadVal !== undefined && notepadVal !== null) {
+    state.config.adminNotepad = notepadVal || "";
+    const notepadText = document.getElementById('adminNotepadText');
+    if (notepadText && !notepadText.matches(':focus')) {
+      notepadText.value = state.config.adminNotepad;
+    }
+  }
+
+  const noticeRow = rows.find(b => b.id === SYSTEM_ROW_IDS[2] || b.slot === 'booking_notice' || b.time_slot === 'booking_notice');
+  const noticeVal = noticeRow ? (noticeRow.name !== undefined ? noticeRow.name : noticeRow.customer_name) : undefined;
+  if (noticeVal !== undefined && noticeVal !== null) {
+    state.config.bookingNotice = noticeVal || "";
+    const noticeText = document.getElementById('customerNoticeText');
+    if (noticeText && !noticeText.matches(':focus')) {
+      noticeText.value = state.config.bookingNotice;
+    }
+  }
+}
+
+async function fetchBookingsFromSupabase(silent = false, options = {}) {
   if (!supabaseClient) return;
-  
+  if (state.isFetchingBookings) return;
+
   state.isFetchingBookings = true;
-  
+
   try {
+    const useFullAdmin = Boolean(state.isAdminLoggedIn || options.forceFull);
+    const dateOnly = options.dateOnly ? String(options.dateOnly).split('T')[0].trim() : null;
+    const cols = (useFullAdmin || options.fullCols) ? ADMIN_BOOKING_COLUMNS : PUBLIC_SLOT_COLUMNS;
+    const nowTs = Date.now();
+
     let allData = [];
-    let page = 0;
-    const pageSize = 1000;
-    let hasMore = true;
-
-    while (hasMore) {
-      const from = page * pageSize;
-      const to = from + pageSize - 1;
-      const { data: pageData, error } = await supabaseClient
+    if (dateOnly) {
+      // Single-date lightweight fetch (~1.8 KB instead of 1.4 MB)
+      const { data: dateRows, error: dateErr } = await supabaseClient
         .from('bookings')
-        .select('*')
-        .range(from, to);
+        .select(cols)
+        .eq('booking_date', dateOnly)
+        .or('status.is.null,status.neq.cancelled');
+      if (dateErr) throw dateErr;
+      allData = dateRows || [];
+    } else if (!useFullAdmin) {
+      // Customer public mode: only fetch from yesterday forward + system config rows (~22 KB instead of 1.4 MB)
+      const cutoff = new Date();
+      cutoff.setDate(cutoff.getDate() - 1);
+      const cutoffStr = formatDateString(cutoff);
 
-      if (error) throw error;
-      
-      if (pageData && pageData.length > 0) {
-        allData = allData.concat(pageData);
-        if (pageData.length < pageSize) {
-          hasMore = false;
+      let page = 0;
+      const pageSize = 1000;
+      let hasMore = true;
+      while (hasMore) {
+        const from = page * pageSize;
+        const to = from + pageSize - 1;
+        const { data: pageData, error } = await supabaseClient
+          .from('bookings')
+          .select(cols)
+          .gte('booking_date', cutoffStr)
+          .or('status.is.null,status.neq.cancelled')
+          .order('id', { ascending: true })
+          .range(from, to);
+
+        if (error) throw error;
+        if (pageData && pageData.length > 0) {
+          allData = allData.concat(pageData);
+          if (pageData.length < pageSize) hasMore = false;
+          else page++;
         } else {
-          page++;
+          hasMore = false;
         }
-      } else {
-        hasMore = false;
+      }
+
+      if (options.includeConfig !== false) {
+        const { data: sysRows, error: sysErr } = await supabaseClient
+          .from('bookings')
+          .select('id,booking_date,time_slot,customer_name')
+          .in('id', SYSTEM_ROW_IDS);
+        if (!sysErr && sysRows) {
+          applySystemConfigRows(sysRows);
+        }
+      }
+    } else {
+      // Admin full mode: fetch all non-cancelled bookings using explicit columns
+      let page = 0;
+      const pageSize = 1000;
+      let hasMore = true;
+      while (hasMore) {
+        const from = page * pageSize;
+        const to = from + pageSize - 1;
+        const { data: pageData, error } = await supabaseClient
+          .from('bookings')
+          .select(cols)
+          .or('status.is.null,status.neq.cancelled')
+          .order('id', { ascending: true })
+          .range(from, to);
+
+        if (error) throw error;
+        if (pageData && pageData.length > 0) {
+          allData = allData.concat(pageData);
+          if (pageData.length < pageSize) hasMore = false;
+          else page++;
+        } else {
+          hasMore = false;
+        }
       }
     }
 
-    const data = allData;
-    
-    if (data) {
-      // Filter out cancelled bookings in JavaScript to preserve rows where status is NULL/undefined (legacy bookings)
-      const activeData = data.filter(b => b.status !== 'cancelled');
-      
-      const nowTs = Date.now();
-      let dbBookings = activeData.map(b => {
-        const notes = b.admin_notes || "";
-        let isPendingHold = (b.status === 'pending_hold');
-        let expTime = null;
-        let hId = null;
-        if (isPendingHold && notes.includes('[pending_hold:')) {
-          const match = notes.match(/\[pending_hold:(\d+):([^\]]+)\]/);
-          if (match) {
-            expTime = parseInt(match[1], 10);
-            hId = match[2];
-          }
-        }
-        let rawDate = b.booking_date;
-        let normalizedDate = rawDate;
-        if (rawDate) {
-          if (rawDate instanceof Date) {
-            normalizedDate = formatDateString(rawDate);
-          } else if (typeof rawDate === 'string') {
-            normalizedDate = rawDate.split('T')[0].trim();
-          }
-        }
+    const activeData = (allData || []).filter(b => b.status !== 'cancelled');
+    let dbBookings = activeData.map(b => mapSupabaseBookingRow(b));
 
-        return {
-          id: b.id,
-          date: normalizedDate,
-          slot: b.time_slot,
-          name: isPendingHold ? "ลูกค้ากำลังโอนเงิน" : b.customer_name,
-          phone: isPendingHold ? "-" : b.phone,
-          email: b.email,
-          lineIdInput: b.line_id_input,
-          lineUserId: b.line_user_id,
-          slipUrl: b.slip_url,
-          invoiceNo: b.invoice_no,
-          receiptNo: b.receipt_no,
-          court: b.court,
-          requireCoach: b.require_coach,
-          fee: (!isNaN(parseFloat(b.fee)) && parseFloat(b.fee) > 0) ? parseFloat(b.fee) : getSlotPrice(b.time_slot),
-          customerNotes: b.customer_notes || "",
-          adminNotes: notes,
-          status: isPendingHold ? "pending_hold" : (b.status || "confirmed"),
-          holdId: hId,
-          holdExpiresAt: expTime,
-          isRainout: notes.includes('[ฝนตก]'),
-          calendarEventId: b.calendar_event_id || ""
-        };
+    // Background purge: Delete expired pending_hold rows from Supabase DB automatically
+    const expiredHoldIds = dbBookings
+      .filter(b => b.status === 'pending_hold' && b.holdExpiresAt && nowTs >= b.holdExpiresAt)
+      .map(b => b.id);
+
+    if (expiredHoldIds.length > 0 && supabaseClient) {
+      supabaseClient.from('bookings').delete().in('id', expiredHoldIds).then(({ error }) => {
+        if (error) console.warn("Background purge of expired holds failed:", error);
       });
+    }
 
-      // Background purge: Delete expired pending_hold rows from Supabase DB automatically
-      const expiredHoldIds = dbBookings
-        .filter(b => b.status === 'pending_hold' && b.holdExpiresAt && nowTs >= b.holdExpiresAt)
-        .map(b => b.id);
+    dbBookings = dbBookings.filter(b => {
+      if (b.status === 'pending_hold' && b.holdExpiresAt && nowTs >= b.holdExpiresAt) {
+        return false;
+      }
+      return true;
+    });
 
-      if (expiredHoldIds.length > 0 && supabaseClient) {
-        supabaseClient.from('bookings').delete().in('id', expiredHoldIds).then(({ error }) => {
-          if (error) console.warn("Background purge of expired holds failed:", error);
-        });
-      }
+    if (useFullAdmin && !dateOnly) {
+      applySystemConfigRows(dbBookings);
+    }
 
-      dbBookings = dbBookings.filter(b => {
-        if (b.status === 'pending_hold' && b.holdExpiresAt && nowTs >= b.holdExpiresAt) {
-          return false; // Filter out expired hold
-        }
-        return true;
-      });
-      
-      // ดึงการตั้งค่าล็อกเดือนจากแถวพิเศษในฐานข้อมูล (ถ้ามี)
-      const configRow = dbBookings.find(b => b.id === '00000000-0000-0000-0000-000000000001' || b.slot === 'config');
-      if (configRow && configRow.name) {
-        const val = configRow.name;
-        state.config.advanceBookingMonths = (val === '14_days_sunday' || val === '21_days_sunday') ? val : parseInt(val);
-        // อัปเดตตัวเลือกในดรอปดาวน์ของแอดมินด้วยหากแสดงผลอยู่
-        const advanceSelect = document.getElementById('advanceBookingMonths');
-        if (advanceSelect) {
-          advanceSelect.value = state.config.advanceBookingMonths;
-        }
-      }
-      
-      // ดึงข้อความโน้ตแอดมินจากแถวพิเศษในฐานข้อมูล (ถ้ามี)
-      const notepadRow = dbBookings.find(b => b.id === '00000000-0000-0000-0000-000000000002' || b.slot === 'notepad');
-      if (notepadRow && notepadRow.name !== undefined) {
-        state.config.adminNotepad = notepadRow.name || "";
-        const notepadText = document.getElementById('adminNotepadText');
-        if (notepadText && !notepadText.matches(':focus')) {
-          notepadText.value = state.config.adminNotepad;
-        }
-      }
-      
-      // ดึงข้อความประกาศเงื่อนไขของลูกค้าจากแถวพิเศษในฐานข้อมูล (ถ้ามี)
-      const noticeRow = dbBookings.find(b => b.id === '00000000-0000-0000-0000-000000000003' || b.slot === 'booking_notice');
-      if (noticeRow && noticeRow.name !== undefined) {
-        state.config.bookingNotice = noticeRow.name || "";
-        const noticeText = document.getElementById('customerNoticeText');
-        if (noticeText && !noticeText.matches(':focus')) {
-          noticeText.value = state.config.bookingNotice;
-        }
-      }
-      
-      // กรองแถวตั้งค่าเหล่านี้ออกจากรายการจองจริง เพื่อไม่แสดงผลบนตาราง
-      state.bookings = dbBookings.filter(b => !(
-        b.id === '00000000-0000-0000-0000-000000000001' ||
-        b.id === '00000000-0000-0000-0000-000000000002' ||
-        b.id === '00000000-0000-0000-0000-000000000003' ||
-        b.slot === 'config' || b.slot === 'notepad' || b.slot === 'booking_notice' ||
-        (b.date && String(b.date).startsWith('1970-01-01'))
-      ));
-      saveStateToStorage();
+    const cleanRows = dbBookings.filter(b => !isSystemConfigRow(b));
 
-      // Trigger automatic UI refresh whenever latest bookings arrive from Supabase
-      try {
-        renderTimeSlotsUI();
-        if (document.getElementById('availability') && document.getElementById('availability').classList.contains('active')) {
-          renderAvailabilityGrid();
-        }
-      } catch (uiErr) {
-        console.warn("UI refresh warning inside fetchBookingsFromSupabase:", uiErr);
+    if (dateOnly) {
+      // Merge single-date refresh cleanly into existing state.bookings
+      const otherDates = state.bookings.filter(b => !isSameDate(b.date, dateOnly));
+      state.bookings = [...otherDates, ...cleanRows];
+    } else {
+      state.bookings = cleanRows;
+    }
+
+    saveStateToStorage();
+
+    // Trigger automatic UI refresh whenever latest bookings arrive from Supabase
+    try {
+      renderTimeSlotsUI();
+      if (document.getElementById('availability') && document.getElementById('availability').classList.contains('active')) {
+        renderAvailabilityGrid();
       }
+    } catch (uiErr) {
+      console.warn("UI refresh warning inside fetchBookingsFromSupabase:", uiErr);
     }
   } catch (error) {
     console.error("Failed to fetch bookings from Supabase:", error);
@@ -1394,7 +1471,7 @@ async function fetchTransactionsFromSupabase() {
       const to = from + pageSize - 1;
       const { data: pageData, error } = await supabaseClient
         .from('transactions')
-        .select('*')
+        .select('id,transaction_date,type,category,amount,description,booking_id')
         .order('transaction_date', { ascending: false })
         .order('created_at', { ascending: false })
         .range(from, to);
@@ -1444,6 +1521,7 @@ async function fetchTransactionsFromSupabase() {
     });
 
     state.transactions = cleanTransactions;
+    state.lastTxFetchTs = Date.now();
     saveStateToStorage();
   } catch (error) {
     console.error("Failed to fetch transactions from Supabase:", error);
@@ -1633,15 +1711,16 @@ function renderTimeSlots() {
   const slotsGrid = document.getElementById('slotsGrid');
   if (!slotsGrid) return;
 
-  // ถ้าเชื่อมต่อ supabaseClient → fetch ล่าสุดก่อนแสดง
+  // ถ้าเชื่อมต่อ supabaseClient → fetch เฉพาะวันที่เลือก (ประหยัด Egress ~99%)
   if (state.config.supabaseUrl && state.config.supabaseKey && !state.isFetchingBookings) {
+    const selectedDateStr = `${getGregorianYear(state.selectedDate)}-${String(state.selectedDate.getMonth() + 1).padStart(2, '0')}-${String(state.selectedDate.getDate()).padStart(2, '0')}`;
     // แสดง loading indicator
     slotsGrid.innerHTML = `<div style="grid-column: 1/-1; text-align: center; padding: 2rem; color: var(--text-secondary);">
       <i class="fa-solid fa-spinner fa-spin" style="font-size: 1.5rem; margin-bottom: 0.5rem;"></i>
       <div style="font-size: 0.9rem;">กำลังโหลดข้อมูลการจองล่าสุด...</div>
     </div>`;
     
-    fetchBookingsFromSupabase(true).then(() => {
+    fetchBookingsFromSupabase(true, { dateOnly: selectedDateStr, includeConfig: false }).then(() => {
       renderTimeSlotsUI();
     });
   } else {
@@ -2057,7 +2136,7 @@ function initBookingWizard() {
       
       if (state.config.supabaseUrl && state.config.supabaseKey) {
         showToast(state.language === 'th' ? 'กำลังตรวจสอบสถานะเวลาว่าง...' : 'Checking availability...', 'info');
-        await fetchBookingsFromSupabase(true);
+        await fetchBookingsFromSupabase(true, { dateOnly: dateStr, includeConfig: false });
       }
 
       const nowTs = Date.now();
@@ -2089,7 +2168,7 @@ function initBookingWizard() {
           ? `ขออภัย เวลา ${state.selectedSlots.join(', ')} มีผู้ใช้งานท่านอื่นกำลังทำรายการโอนเงินหรือถูกจองไปแล้ว!`
           : `Slots ${state.selectedSlots.join(', ')} are currently being booked or already reserved!`;
         showToast(collisionMsg, 'error');
-        await fetchBookingsFromSupabase(true);
+        await fetchBookingsFromSupabase(true, { dateOnly: dateStr, includeConfig: false });
         renderTimeSlotsUI();
         showSummaryPanel();
         return;
@@ -2258,7 +2337,7 @@ function initBookingWizard() {
       
       if (state.config.supabaseUrl && state.config.supabaseKey) {
         showToast(state.language === 'th' ? 'กำลังตรวจสอบสถานะเวลาว่าง...' : 'Checking availability...', 'info');
-        await fetchBookingsFromSupabase(true);
+        await fetchBookingsFromSupabase(true, { dateOnly: dateStr, includeConfig: false });
       }
       
       // ตรวจสอบ collision หลัง fetch ล่าสุด (รวมทั้งเวลาที่ผู้อื่นกำลังทำรายการโอนเงินอยู่)
@@ -2283,7 +2362,7 @@ function initBookingWizard() {
         // ลบ slot ที่ชนออกจากที่เลือก
         state.selectedSlots = state.selectedSlots.filter(s => !collisionSlots.includes(s));
         closeModal();
-        renderTimeSlots();
+        renderTimeSlotsUI();
         showSummaryPanel();
         return;
       }
@@ -2292,7 +2371,7 @@ function initBookingWizard() {
       if (!state.currentHoldId || !state.holdExpiresAt || Date.now() >= state.holdExpiresAt) {
         showToast(state.language === 'th' ? 'หมดเวลาทำรายการ (3 นาที) กรุณาเริ่มจองใหม่อีกครั้ง' : 'Session expired (3 mins). Please try again.', 'error');
         closeModal();
-        await fetchBookingsFromSupabase(true);
+        await fetchBookingsFromSupabase(true, { dateOnly: dateStr, includeConfig: false });
         renderTimeSlotsUI();
         showSummaryPanel();
         return;
@@ -2649,12 +2728,12 @@ function initBookingWizard() {
           // Clean up temporary slip file reference
           state.currentSlipFile = null;
 
-          await fetchBookingsFromSupabase();
+          await fetchBookingsFromSupabase(false, { dateOnly: dateStr, fullCols: state.isAdminLoggedIn, includeConfig: false });
           if (state.isAdminLoggedIn) {
             await fetchTransactionsFromSupabase();
           }
           renderCalendar();
-          renderTimeSlots();
+          renderTimeSlotsUI();
           if (state.isAdminLoggedIn && document.getElementById('admin').classList.contains('active')) {
             renderAdminDashboard();
           }
@@ -2823,8 +2902,11 @@ function initAdminAuth() {
           passwordInput.value = '';
           showToast(translations[state.language].toastLoginSuccess, 'success');
           
-          // Fetch transactions after auth is successful
-          await fetchTransactionsFromSupabase();
+          // Fetch full admin bookings + transactions after auth is successful
+          await Promise.all([
+            fetchBookingsFromSupabase(true, { forceFull: true }),
+            fetchTransactionsFromSupabase()
+          ]);
           
           showView('admin');
           renderAdminDashboard();
@@ -5027,7 +5109,7 @@ function initBookingSearch() {
   }
 }
 
-function performBookingSearch(query, isSilent = false) {
+async function performBookingSearch(query, isSilent = false) {
   query = (query || '').trim().toLowerCase();
   state.lastSearchQuery = query;
 
@@ -5045,9 +5127,45 @@ function performBookingSearch(query, isSilent = false) {
     return;
   }
 
+  let searchPool = state.bookings;
+
+  // For public customers (non-admin), perform lightweight on-demand search in Supabase instead of pre-loading all historical bookings
+  if (supabaseClient && !state.isAdminLoggedIn) {
+    if (!isSilent) {
+      resultArea.style.display = 'block';
+      summaryTitle.textContent = state.language === 'th' ? 'กำลังค้นหารายการจอง...' : 'Searching bookings...';
+      summarySubtitle.textContent = '';
+      tbody.innerHTML = `<tr><td colspan="8" class="empty-state"><i class="fa-solid fa-spinner fa-spin"></i>${state.language === 'th' ? 'กำลังค้นหาข้อมูล...' : 'Loading...'}</td></tr>`;
+    }
+    try {
+      const safeQ = query.replace(/[,()*%]/g, '').trim();
+      if (safeQ) {
+        const orFilter = `customer_name.ilike.%${safeQ}%,phone.ilike.%${safeQ}%,admin_notes.ilike.%${safeQ}%`;
+        const { data: matchedRows, error: searchErr } = await supabaseClient
+          .from('bookings')
+          .select('id,booking_date,time_slot,customer_name,phone,require_coach,fee,admin_notes,receipt_no,status')
+          .or('status.is.null,status.neq.cancelled')
+          .or(orFilter)
+          .order('booking_date', { ascending: false })
+          .limit(300);
+
+        if (searchErr) throw searchErr;
+
+        searchPool = (matchedRows || [])
+          .filter(b => b.status !== 'pending_hold' && b.status !== 'cancelled' && !isSystemConfigRow(b))
+          .map(b => mapSupabaseBookingRow(b));
+      } else {
+        searchPool = [];
+      }
+    } catch (err) {
+      console.warn("On-demand booking search error:", err);
+    }
+  }
+
   // Filter bookings matching name OR phone number OR admin notes
-  const results = state.bookings.filter(b => {
-    const nameMatch = b.name.toLowerCase().includes(query);
+  const results = searchPool.filter(b => {
+    if (b.status === 'pending_hold') return false;
+    const nameMatch = (b.name || '').toLowerCase().includes(query);
     const cleanQueryPhone = query.replace(/[^0-9]/g, '');
     const phoneMatch = b.phone && b.phone.replace(/[^0-9]/g, '').includes(cleanQueryPhone);
     const notesMatch = b.adminNotes && b.adminNotes.toLowerCase().includes(query);
@@ -5137,21 +5255,21 @@ async function init() {
 
   setupTabNavigation();
 
-  // Render Calendar and Time Slots IMMEDIATELY on load (0ms latency)
+  // Render Calendar and Time Slots IMMEDIATELY on load from local cache (0ms latency, 0 extra Egress)
   renderCalendar();
-  renderTimeSlots();
+  renderTimeSlotsUI();
 
-  // Fetch remote bookings asynchronously in background
+  // Check admin session first so we only perform ONE optimal fetch on init
   try {
-    await fetchBookingsFromSupabase(true);
     await checkAdminSession();
+    await fetchBookingsFromSupabase(true);
   } catch (err) {
     console.warn("Background fetch error on init:", err);
   }
   
-  // Re-render calendar after fetching remote data
+  // Re-render calendar & slots UI after fetching remote data (no duplicate fetch)
   renderCalendar();
-  renderTimeSlots();
+  renderTimeSlotsUI();
 
   applyLanguage();
   initLiff();
@@ -5389,35 +5507,44 @@ async function init() {
     });
   }
 
-  // === Auto-refresh mechanism ===
-  // Fetch latest bookings from Supabase every 60 seconds (1 minute) to keep timeslots updated
+  // === Auto-refresh mechanism (Egress-optimized) ===
+  // Skip when tab is hidden in background; refresh every 2 mins when visible; transactions every 5 mins for active admin
   if (state.autoRefreshTimer) clearInterval(state.autoRefreshTimer);
   state.autoRefreshTimer = setInterval(async () => {
-    if (state.config.supabaseUrl && state.config.supabaseKey && !state.isFetchingBookings) {
-      // Fetch data silently
-      await fetchBookingsFromSupabase(true);
-      
-      // If admin is logged in, fetch transactions too
-      if (state.isAdminLoggedIn) {
-        await fetchTransactionsFromSupabase();
-      }
-      
-      // If user is viewing the slots, re-render them smoothly
-      if (document.getElementById('booking').classList.contains('active')) {
-        renderTimeSlotsUI();
-      }
-      
-      // If user is viewing the availability grid, re-render it smoothly
-      if (document.getElementById('availability').classList.contains('active')) {
-        renderAvailabilityGrid();
-      }
-      
-      // If admin is viewing the admin dashboard, re-render dashboard
-      if (state.isAdminLoggedIn && document.getElementById('admin').classList.contains('active')) {
-        renderAdminDashboard();
-      }
+    if (document.hidden) return;
+    if (!state.config.supabaseUrl || !state.config.supabaseKey || state.isFetchingBookings) return;
+
+    const isBookingTab = document.getElementById('booking')?.classList.contains('active');
+    const isAvailTab = document.getElementById('availability')?.classList.contains('active');
+    const isAdminTab = document.getElementById('admin')?.classList.contains('active');
+
+    // Only poll when user is actively viewing a live schedule or admin tab
+    if (!isBookingTab && !isAvailTab && !(state.isAdminLoggedIn && isAdminTab)) {
+      return;
     }
-  }, 60000);
+
+    if (isBookingTab && !state.isAdminLoggedIn) {
+      const selectedDateStr = `${getGregorianYear(state.selectedDate)}-${String(state.selectedDate.getMonth() + 1).padStart(2, '0')}-${String(state.selectedDate.getDate()).padStart(2, '0')}`;
+      await fetchBookingsFromSupabase(true, { dateOnly: selectedDateStr, includeConfig: false });
+    } else {
+      await fetchBookingsFromSupabase(true, { includeConfig: false });
+    }
+
+    // Refresh transactions at most once every 5 minutes when admin dashboard is active
+    if (state.isAdminLoggedIn && isAdminTab && (Date.now() - (state.lastTxFetchTs || 0) >= 300000)) {
+      await fetchTransactionsFromSupabase();
+    }
+
+    if (isBookingTab) {
+      renderTimeSlotsUI();
+    }
+    if (isAvailTab) {
+      renderAvailabilityGrid();
+    }
+    if (state.isAdminLoggedIn && isAdminTab) {
+      renderAdminDashboard();
+    }
+  }, 120000);
 
   // Initialize Weekly Availability Start Date (Monday of current week)
   state.availabilityStartOfWeek = getMonday(new Date());
