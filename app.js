@@ -2596,6 +2596,7 @@ function initBookingWizard() {
           state.holdExpiresAt = null;
 
           const isCoachRequired = getRequireCoach();
+          const customerNotesForNotif = String(state.pendingUserNote || '').trim();
 
           // 2. Insert/Update bookings in Supabase atomically via RPC
           let batchResult;
@@ -2719,6 +2720,7 @@ function initBookingWizard() {
                  lineIdInput: lineIdInput,
                  lineUserId: state.liffProfile ? state.liffProfile.userId : '',
                  requireCoach: isCoachRequired,
+                 customerNotes: customerNotesForNotif,
                  slipUrl: slipUrl,
                  court: "Main Court"
                });

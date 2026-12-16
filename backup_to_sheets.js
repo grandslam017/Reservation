@@ -218,6 +218,7 @@ function handleSendConfirmation(data) {
   const receiptNo = data.receiptNo || ("REC-" + dateStr.replace(/-/g, "") + "-" + Date.now().toString().slice(-4));
   const lineUserId = String(data.lineUserId || "").trim();
   const requireCoach = (data.requireCoach === true || String(data.requireCoach).toLowerCase() === "true" || String(data.requireCoach).toLowerCase() === "yes");
+  const customerNotes = String(data.customerNotes || "").trim();
   const bookingKey = data.bookingKey || "";
   const court = String(data.court || "Main Court").trim();
 
@@ -433,7 +434,7 @@ function handleSendConfirmation(data) {
   if (ADMIN_LINE_USER_ID && LINE_CHANNEL_ACCESS_TOKEN) {
     try {
       const slipUrl = data.slipUrl || "";
-      sendAdminSlipNotification(name, phone, formattedDate, uniqueSlots, receiptNo, slipUrl, requireCoach, slipAnalysis);
+      sendAdminSlipNotification(name, phone, formattedDate, uniqueSlots, receiptNo, slipUrl, requireCoach, slipAnalysis, customerNotes);
       adminLineSent = true;
     } catch (e) {
       logError("Admin LINE Notification Error", "sendAdminSlipNotification", e.toString(), "WARNING");
@@ -1438,7 +1439,7 @@ function checkDuplicateSlipRef(result, bookingSheet) {
   }
 }
 
-function sendAdminSlipNotification(name, phone, dateStr, slots, receiptNo, slipUrl, requireCoach, slipAnalysis) {
+function sendAdminSlipNotification(name, phone, dateStr, slots, receiptNo, slipUrl, requireCoach, slipAnalysis, customerNotes) {
   const adminId = ADMIN_LINE_USER_ID;
   if (!LINE_CHANNEL_ACCESS_TOKEN || !adminId) {
     console.warn("Skipping Admin LINE notification: missing LINE_CHANNEL_ACCESS_TOKEN or ADMIN_LINE_USER_ID.");
@@ -1658,6 +1659,14 @@ function sendAdminSlipNotification(name, phone, dateStr, slots, receiptNo, slipU
           contents: [
             { type: "text", text: "เลขใบเสร็จ", color: "#555555", size: "md", flex: 2 },
             { type: "text", text: String(receiptNo || "-"), color: "#000000", size: "md", flex: 4 }
+          ]
+        },
+        {
+          type: "box",
+          layout: "baseline",
+          contents: [
+            { type: "text", text: "โน้ตลูกค้า", color: "#555555", size: "md", flex: 2 },
+            { type: "text", text: (String(customerNotes || "").trim() || "-"), color: "#000000", size: "md", flex: 4, wrap: true }
           ]
         }
       ]
@@ -2470,7 +2479,10 @@ function handleLineAiWebhook(data) {
         replyLineMessage(replyToken, aiReply);
 
         // หากเป็นคำตอบกรณีส่งต่อเรื่องให้แอดมิน ให้เข้าสู่โหมดพักงาน 15 นาทีรอแอดมิน
-        if (aiReply.indexOf("แอดมิน") !== -1 && (aiReply.indexOf("ส่งต่อเรื่องให้แอดมิน") !== -1 || aiReply.indexOf("รีบติดต่อกลับ") !== -1)) {
+        if (
+          (aiReply.indexOf("แอดมิน") !== -1 && (aiReply.indexOf("ส่งต่อเรื่องให้แอดมิน") !== -1 || aiReply.indexOf("รีบติดต่อกลับ") !== -1)) ||
+          /forward this to our admin|get back to you shortly/i.test(aiReply)
+        ) {
           cache.put(cacheKey, "PAUSED", 900);
         }
       }
@@ -2493,8 +2505,8 @@ function isDefiniteNonQuestion(text) {
   if (!text) return true;
   const t = text.trim().toLowerCase();
 
-  // หากมีคำแสดงคำถามชัดเจน ไม่ถือว่าเป็น non-question ให้ส่งต่อให้ AI วิเคราะห์
-  const questionWords = /ไหม|มั้ย|หรือเปล่า|รึเปล่า|กี่โมง|เท่าไหร่|เท่าไร|ยังไง|อย่างไร|ทำไม|ใคร|อะไร|ที่ไหน|เมื่อไหร่|เมื่อไร|ว่างไหม|ว่างมั้ย|มีไหม|มีมั้ย|ได้ไหม|ได้มั้ย|เปิดไหม|ปิดกี่โมง|ขอสอบถาม|สอบถาม|อยากทราบ|รบกวนถาม|\?/;
+  // หากมีคำแสดงคำถามหรือคำขอข้อมูลชัดเจน (ทั้งไทยและอังกฤษ) ให้ส่งต่อให้ AI วิเคราะห์
+  const questionWords = /ไหม|มั้ย|หรือเปล่า|รึเปล่า|กี่โมง|เท่าไหร่|เท่าไร|ยังไง|อย่างไร|ทำไม|ใคร|อะไร|ที่ไหน|เมื่อไหร่|เมื่อไร|ว่างไหม|ว่างมั้ย|มีไหม|มีมั้ย|ได้ไหม|ได้มั้ย|เปิดไหม|ปิดกี่โมง|ขอสอบถาม|สอบถาม|อยากทราบ|รบกวนถาม|ขอรายละเอียด|ขอข้อมูล|ขอทราบ|อยากรู้|ราคา|ค่าสนาม|ค่าบริการ|ค่าเช่า|ค่าโค้ช|แผนที่|ที่จอด|วิธีจอง|\b(?:what|where|when|why|who|which|how|can\s+(?:i|we|you)|could\s+(?:i|we|you)|do\s+you|does\s+(?:the|it|your)|is\s+(?:there|it|the)|are\s+there|price|rate|fee|cost|location|address|map|parking|open|hours|available|availability)\b|\?/;
   if (questionWords.test(t)) {
     return false;
   }
@@ -2580,7 +2592,15 @@ function formatDriveImageUrl(url) {
 }
 
 /**
- * ส่งคำถามและคู่มือไปให้ Google Gemini AI ประมวลผล (กรองตอบเฉพาะที่เป็นคำถามจริง)
+ * ตรวจสอบว่าข้อความของลูกค้าเป็นภาษาอังกฤษ (ไม่มีอักษรไทยปน) หรือไม่
+ */
+function isEnglishMessage(text) {
+  if (!text) return false;
+  return /[A-Za-z]/.test(text) && !/[\u0E00-\u0E7F]/.test(text);
+}
+
+/**
+ * ส่งคำถามและคู่มือไปให้ Google Gemini AI ประมวลผล (กรองตอบเฉพาะที่เป็นคำถามจริง และตอบตามภาษาของลูกค้า)
  */
 function askGeminiAi(userMessage, faqKnowledge) {
   const apiKey = getCleanScriptProperty("GEMINI_API_KEY");
@@ -2588,25 +2608,36 @@ function askGeminiAi(userMessage, faqKnowledge) {
     return "";
   }
 
+  const isEnglish = isEnglishMessage(userMessage);
+
   const systemInstruction = 
-    "คุณคือ 'น้องสแลมมี่' AI เลขาผู้ช่วยของคุณบาส แห่งสนามเทนนิส 'The Grand Slam'\n" +
-    "หน้าที่สำคัญที่สุดของคุณคือ: 'วิเคราะห์และตอบเฉพาะข้อความที่เป็นประโยคคำถามจริงๆ เกี่ยวกับสนามเทนนิสเท่านั้น'\n\n" +
-    "🛑 กฎเหล็กในการคัดกรองคำถาม (Strict Inquiry Filtering) - ต้องปฏิบัติตามอย่างเคร่งครัด 100%:\n" +
-    "1. ข้อความที่ 'ไม่ใช่คำถาม' (Non-Questions) -> ต้องตอบคำว่า '[NO_REPLY]' เพียงคำเดียวเท่านั้น ห้ามตอบอย่างอื่นเด็ดขาด! ตัวอย่างเช่น:\n" +
-    "   - ประโยคบอกเล่า หรือแจ้งสถานะ (Statements / Status Updates): เช่น 'ฝนตกแล้ว', 'ตกหนักมาก', 'แดดออกแล้ว', 'ถึงสนามแล้ว', 'รถติด', 'มีธุระด่วน', 'ขอยกเลิก', 'จองไม่ได้เลย', 'สนามสวยดี', 'ร้อนมาก' (⚠️ ข้อห้ามเด็ดขาด: แม้ข้อความจะเกี่ยวกับสนามหรือสภาพอากาศ แต่เมื่อไม่ใช่ประโยคคำถาม ห้ามตอบเด็ดขาด! ห้ามคิดแทนลูกค้า ห้ามเสนอข้อมูลคอร์ทในร่ม หรือให้คำแนะนำใดๆ ให้ตอบ [NO_REPLY] เท่านั้น)\n" +
-    "   - คำทักทาย, คำคุยเล่น, หรือคำอุทาน: เช่น 'สวัสดีครับ', 'ดีครับ', '555', 'โอเค', 'ครับ', 'ค่ะ', 'เยี่ยมเลย', 'อากาศดี' -> ตอบ '[NO_REPLY]'\n" +
-    "   - คำขอบคุณ หรือคำตอบรับ: เช่น 'ขอบคุณครับ', 'ขอบคุณมาก', 'รับทราบครับ', 'ได้ครับผม' -> ตอบ '[NO_REPLY]'\n\n" +
-    "2. ข้อความที่บ่งบอกว่า 'กำลังคุยกับแอดมินคน หรือกำลังทำธุรกรรม' (Admin Chatting):\n" +
-    "   - เช่น 'เอาคอร์ท 2 ครับพี่', 'โอนแล้วครับ', 'ส่งสลิปแล้ว', 'ตามที่คุยกับพี่บาส', 'รอแป๊บนะครับ', 'ติดต่อแอดมิน'\n" +
+    "คุณคือ 'น้องสแลมมี่' (Slammy) AI เลขาผู้ช่วยของคุณบาส แห่งสนามเทนนิส 'The Grand Slam'\n" +
+    "หน้าที่สำคัญที่สุดของคุณคือ: 'วิเคราะห์และตอบเฉพาะข้อความที่เป็นคำถามหรือคำขอข้อมูลเกี่ยวกับสนามเทนนิส โดยอ้างอิงจากคู่มือ FAQ'\n\n" +
+    "🌐 กฎเหล็กด้านภาษา (Language Matching Rule) - ต้องปฏิบัติตาม 100%:\n" +
+    "- ต้องตอบกลับด้วยภาษาเดียวกันกับข้อความล่าสุดของลูกค้าเสมอ!\n" +
+    "- หากลูกค้าถามเป็นภาษาอังกฤษ (English) -> ให้แปลและเรียบเรียงคำตอบจากข้อมูลใน FAQ (ซึ่งเขียนเป็นภาษาไทย) ให้เป็นภาษาอังกฤษที่สุภาพ ชัดเจน และเป็นธรรมชาติ ห้ามตอบเป็นภาษาไทยเด็ดขาด\n" +
+    "- หากลูกค้าถามเป็นภาษาไทย (หรือไทยปนอังกฤษ) -> ให้ตอบเป็นภาษาไทยที่สุภาพ กระชับ\n\n" +
+    "🛑 กฎในการคัดกรองคำถาม (Inquiry Filtering) - ต้องปฏิบัติตามอย่างเคร่งครัด:\n" +
+    "1. ข้อความที่ 'ไม่ใช่คำถามและไม่ใช่คำขอข้อมูล' (Non-Questions) -> ต้องตอบคำว่า '[NO_REPLY]' เพียงคำเดียวเท่านั้น ห้ามตอบอย่างอื่นเด็ดขาด! ตัวอย่างเช่น:\n" +
+    "   - ประโยคบอกเล่า แจ้งสถานะ หรือบ่นลอยๆ: เช่น 'ฝนตกแล้ว', 'ตกหนักมาก', 'แดดออกแล้ว', 'ถึงสนามแล้ว', 'รถติด', 'มีธุระด่วน', 'สนามสวยดี', 'ร้อนมาก', 'It is raining', 'On my way', 'Traffic is bad' (⚠️ ข้อห้ามเด็ดขาด: แม้ข้อความจะเกี่ยวกับสนามหรือสภาพอากาศ แต่ถ้าไม่ได้ถามหรือขอข้อมูล ห้ามตอบเด็ดขาด ให้ตอบ [NO_REPLY] เท่านั้น)\n" +
+    "   - คำทักทายลอยๆ, คำคุยเล่น, คำอุทาน: เช่น 'สวัสดีครับ', 'Hi', 'Hello', '555', 'โอเค', 'OK', 'ครับ', 'ค่ะ', 'เยี่ยมเลย' -> ตอบ '[NO_REPLY]'\n" +
+    "   - คำขอบคุณ หรือคำตอบรับ: เช่น 'ขอบคุณครับ', 'Thank you', 'รับทราบครับ', 'ได้ครับผม' -> ตอบ '[NO_REPLY]'\n\n" +
+    "2. ข้อความที่บ่งบอกว่า 'กำลังคุยกับแอดมินคน หรือแจ้งชำระเงิน/ทำธุรกรรม' (Admin Chatting):\n" +
+    "   - เช่น 'เอาคอร์ท 2 ครับพี่', 'โอนแล้วครับ', 'ส่งสลิปแล้ว', 'ตามที่คุยกับพี่บาส', 'รอแป๊บนะครับ', 'I already transferred', 'Sent the slip'\n" +
     "   -> ให้ตอบคำว่า '[ADMIN_CHATTING]' เพียงคำเดียวเท่านั้น เพื่อหลีกทางให้แอดมินคุยต่อ\n\n" +
-    "3. ข้อความที่เป็น 'ประโยคคำถามจริงๆ (Inquiry)' เท่านั้น ที่คุณจะตอบ:\n" +
-    "   - ต้องมีเจตนาถามข้อมูลที่ชัดเจน เช่น มีคำแสดงคำถาม 'ไหม', 'มั้ย', 'กี่โมง', 'เท่าไหร่', 'เท่าไร', 'มี...ไหม', 'ว่างไหม', 'เปิดไหม', 'ขอสอบถาม...', 'อยากทราบ...', 'รบกวนถาม...', หรือมีเครื่องหมายคำถาม '?'\n" +
-    "   - ให้อ้างอิงคำตอบจากคู่มือ FAQ ด้านล่างนี้เป็นหลัก:\n" +
+    "3. ข้อความที่เป็น 'คำถาม หรือคำขอข้อมูลเกี่ยวกับสนาม (Inquiries / Info Requests)' -> ให้ตอบจากคู่มือ FAQ ด้านล่างนี้:\n" +
+    "   - ครอบคลุมทั้งประโยคคำถามชัดเจน (เช่น 'ไหม', 'มั้ย', 'กี่โมง', 'เท่าไหร่', '?', 'what', 'where', 'when', 'how', 'can I', 'do you', 'is there') และคำถาม/คำขอข้อมูลแบบสั้นหรือไม่มีเครื่องหมายคำถามที่มีข้อมูลอยู่ใน FAQ (เช่น 'ค่าสนาม', 'ราคาโค้ช', 'ขอแผนที่', 'ที่จอดรถ', 'court rate', 'location', 'parking', 'how to book')\n" +
+    "   - ข้อมูลคู่มือ FAQ:\n" +
     (faqKnowledge || "ไม่มีข้อมูลในคู่มือ") + "\n\n" +
-    "4. หากเป็นคำถามเกี่ยวกับสนามที่ไม่มีในคู่มือ FAQ: ให้ตอบอย่างสุภาพว่า 'ในส่วนนี้ขออนุญาตส่งต่อเรื่องให้แอดมินตรวจสอบข้อมูลก่อนนะครับ เดี๋ยวแอดมินจะรีบติดต่อกลับครับ'\n" +
-    "5. หากข้อมูลในคู่มือมี 'แนบรูป:' หรือ 'แนบPDF:' ที่ตรงกับคำถาม ให้ใส่แท็ก [IMAGE: ลิงก์รูป] หรือ [PDF: ลิงก์PDF] ต่อท้ายคำตอบ\n" +
+    "4. หากเป็นคำถามเกี่ยวกับสนามที่ไม่มีข้อมูลในคู่มือ FAQ:\n" +
+    "   - ถ้าลูกค้าถามภาษาไทย ให้ตอบว่า: 'ในส่วนนี้ขออนุญาตส่งต่อเรื่องให้แอดมินตรวจสอบข้อมูลก่อนนะครับ เดี๋ยวแอดมินจะรีบติดต่อกลับครับ'\n" +
+    "   - ถ้าลูกค้าถามภาษาอังกฤษ ให้ตอบว่า: 'Let me forward this to our admin to double-check for you. Our team will get back to you shortly!'\n" +
+    "5. หากข้อมูลในคู่มือมี 'แนบรูป:' หรือ 'แนบPDF:' ที่ตรงกับคำถาม ให้ใส่แท็ก [IMAGE: ลิงก์รูป] หรือ [PDF: ลิงก์PDF] ต่อท้ายคำตอบ (คง URL เดิมไว้)\n" +
     "6. รักษาความยาวของคำตอบให้กระชับ ครบถ้วน อ่านง่ายบนหน้าจอมือถือ\n" +
-    "7. ทุกข้อความที่ตอบ (ยกเว้น [NO_REPLY] และ [ADMIN_CHATTING]) ให้ขึ้นบรรทัดใหม่แล้วลงท้ายด้วย: '\n\n(ตอบกลับอัตโนมัติโดยน้องสแลมมี่)' เสมอ";
+    "7. การลงท้ายคำตอบ (ยกเว้น [NO_REPLY] และ [ADMIN_CHATTING]):\n" +
+    "   - ถ้าตอบเป็นภาษาไทย ให้ขึ้นบรรทัดใหม่แล้วลงท้ายด้วย: '\\n\\n(ตอบกลับอัตโนมัติโดยน้องสแลมมี่)'\n" +
+    "   - ถ้าตอบเป็นภาษาอังกฤษ ให้ขึ้นบรรทัดใหม่แล้วลงท้ายด้วย: '\\n\\n(Auto-replied by Slammy)'" +
+    (isEnglish ? "\n\n[LANGUAGE DIRECTIVE: The customer asked in English. You MUST reply strictly in English unless returning [NO_REPLY] or [ADMIN_CHATTING].]" : "");
 
   const payload = {
     systemInstruction: {
@@ -2626,7 +2657,8 @@ function askGeminiAi(userMessage, faqKnowledge) {
 
   const models = [
     "gemini-3.1-flash-lite",
-    "gemini-3.6-flash"
+    "gemini-3.6-flash",
+    "gemini-2.0-flash"
   ];
 
   let lastError = "";
@@ -2660,9 +2692,16 @@ function askGeminiAi(userMessage, faqKnowledge) {
           if (reply.includes("[ADMIN_CHATTING]")) {
             return "[ADMIN_CHATTING]";
           }
-          
-          if (!reply.includes("น้องสแลมมี่")) {
-            reply += "\n\n(ตอบกลับอัตโนมัติโดยน้องสแลมมี่)";
+
+          if (isEnglish) {
+            reply = reply.replace(/\n*\(ตอบกลับอัตโนมัติโดยน้องสแลมมี่\)\s*$/i, "").trim();
+            if (!/auto-replied by slammy/i.test(reply)) {
+              reply += "\n\n(Auto-replied by Slammy)";
+            }
+          } else {
+            if (!reply.includes("น้องสแลมมี่")) {
+              reply += "\n\n(ตอบกลับอัตโนมัติโดยน้องสแลมมี่)";
+            }
           }
           return reply;
         }
@@ -2708,6 +2747,7 @@ function replyLineMessage(replyToken, messageText) {
   }
 
   // บอลลูนที่ 1: ข้อความคำตอบของน้องสแลมมี่
+  const isEnglishReply = isEnglishMessage(messageText);
   if (messageText) {
     messages.push({
       type: "text",
@@ -2715,20 +2755,26 @@ function replyLineMessage(replyToken, messageText) {
     });
   }
 
-  // บอลลูนที่ 2: รูปลอยในแชท (ถ้าคำตอบนั้นมีรูป)
+  // บอลลูนที่ 2: รูปลอยในแชท (เฉพาะ URL ที่เป็น https:// เท่านั้น เพื่อไม่ให้ LINE ตีกลับทั้งข้อความ)
   if (imageUrl) {
-    messages.push({
-      type: "image",
-      originalContentUrl: imageUrl,
-      previewImageUrl: imageUrl
-    });
+    if (/^https:\/\/.+/i.test(imageUrl)) {
+      messages.push({
+        type: "image",
+        originalContentUrl: imageUrl,
+        previewImageUrl: imageUrl
+      });
+    } else {
+      logError("Invalid FAQ Image URL", "replyLineMessage", "Skipped non-HTTPS imageUrl: " + imageUrl, "WARNING");
+    }
   }
 
   // บอลลูนที่ 3: ไฟล์ PDF (ถ้าคำตอบนั้นมีเอกสาร PDF)
-  if (pdfUrl) {
+  if (pdfUrl && /^https?:\/\/.+/i.test(pdfUrl)) {
     messages.push({
       type: "text",
-      text: "📄 เอกสารแนบ (แตะเพื่อเปิดดูหรือดาวน์โหลดได้เลยครับ):\n" + pdfUrl
+      text: (isEnglishReply
+        ? "📄 Attachment (tap to view or download):\n"
+        : "📄 เอกสารแนบ (แตะเพื่อเปิดดูหรือดาวน์โหลดได้เลยครับ):\n") + pdfUrl
     });
   }
 
@@ -2741,7 +2787,7 @@ function replyLineMessage(replyToken, messageText) {
   };
 
   try {
-    UrlFetchApp.fetch(url, {
+    const res = UrlFetchApp.fetch(url, {
       method: "post",
       contentType: "application/json",
       headers: {
@@ -2750,6 +2796,10 @@ function replyLineMessage(replyToken, messageText) {
       payload: JSON.stringify(payload),
       muteHttpExceptions: true
     });
+    const resCode = res.getResponseCode();
+    if (resCode !== 200) {
+      logError("LINE Reply API Error", "replyLineMessage", "HTTP " + resCode + ": " + res.getContentText(), "ERROR");
+    }
   } catch (err) {
     logError("LINE Reply API Error", "replyLineMessage", err.toString(), "ERROR");
   }
