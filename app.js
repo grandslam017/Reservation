@@ -1853,6 +1853,7 @@ async function releaseSlotHold(isExpired = false) {
   const holdId = state.currentHoldId;
   state.currentHoldId = null;
   state.holdExpiresAt = null;
+  clearActiveHoldSession();
 
   if (holdId) {
     // Remove local holds
@@ -1890,6 +1891,115 @@ async function releaseSlotHold(isExpired = false) {
     showSummaryPanel();
     renderTimeSlotsUI();
   }
+}
+
+const ACTIVE_HOLD_STORAGE_KEY = 'grandslam_active_hold';
+
+function saveActiveHoldSession(sessionData) {
+  try {
+    localStorage.setItem(ACTIVE_HOLD_STORAGE_KEY, JSON.stringify(sessionData));
+  } catch (e) {
+    console.warn("Failed to save active hold session:", e);
+  }
+}
+
+function loadActiveHoldSession() {
+  try {
+    const raw = localStorage.getItem(ACTIVE_HOLD_STORAGE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+function clearActiveHoldSession() {
+  try {
+    localStorage.removeItem(ACTIVE_HOLD_STORAGE_KEY);
+  } catch (e) {
+    console.warn("Failed to clear active hold session:", e);
+  }
+}
+
+async function restoreActiveHoldSessionIfAny() {
+  const saved = loadActiveHoldSession();
+  if (!saved) return;
+
+  if (
+    !saved.holdId ||
+    !saved.holdExpiresAt ||
+    !saved.dateStr ||
+    !Array.isArray(saved.slotsBooked) ||
+    saved.slotsBooked.length === 0 ||
+    !saved.invoiceNumber ||
+    !saved.name
+  ) {
+    clearActiveHoldSession();
+    return;
+  }
+
+  if (Date.now() >= saved.holdExpiresAt) {
+    clearActiveHoldSession();
+    return;
+  }
+
+  if (supabaseClient) {
+    const allSlotsStillHeldByMe = saved.slotsBooked.every(slot =>
+      state.bookings.some(b =>
+        isSameDate(b.date, saved.dateStr) &&
+        isSameSlot(b.slot, slot) &&
+        b.status === 'pending_hold' &&
+        b.holdId === saved.holdId
+      )
+    );
+    if (!allSlotsStillHeldByMe) {
+      clearActiveHoldSession();
+      return;
+    }
+  } else {
+    const hasConfirmedCollision = saved.slotsBooked.some(slot =>
+      state.bookings.some(b =>
+        isSameDate(b.date, saved.dateStr) &&
+        isSameSlot(b.slot, slot) &&
+        b.status !== 'pending_hold'
+      )
+    );
+    if (hasConfirmedCollision) {
+      clearActiveHoldSession();
+      return;
+    }
+  }
+
+  const dateParts = String(saved.dateStr).split('-').map(Number);
+  if (dateParts.length === 3 && !dateParts.some(isNaN)) {
+    state.selectedDate = new Date(dateParts[0], dateParts[1] - 1, dateParts[2]);
+    state.currentDate = new Date(dateParts[0], dateParts[1] - 1, 1);
+  }
+
+  state.currentHoldId = saved.holdId;
+  state.holdExpiresAt = saved.holdExpiresAt;
+  state.selectedSlots = [...saved.slotsBooked];
+  state.pendingUserNote = saved.customerNotes || '';
+  state.requireCoach = !!saved.isCoachRequired;
+
+  const noCoachRadio = document.getElementById('coachNoRadio');
+  const yesCoachRadio = document.getElementById('coachYesRadio');
+  if (noCoachRadio && yesCoachRadio) {
+    yesCoachRadio.checked = !!saved.isCoachRequired;
+    noCoachRadio.checked = !saved.isCoachRequired;
+  }
+
+  renderCalendar();
+  renderTimeSlotsUI();
+  showSummaryPanel();
+  startHoldTimer();
+
+  openInvoiceSlipModal(saved);
+  showToast(
+    state.language === 'th'
+      ? 'กู้คืนรายการที่อยู่ระหว่างรอแนบสลิปให้อัตโนมัติแล้ว กรุณาแนบสลิปภายในเวลาที่เหลือ'
+      : 'Restored your active payment session. Please upload your slip before the timer expires.',
+    'info'
+  );
 }
 
 // renderTimeSlotsUI: แสดง time slots จากข้อมูล state.bookings ปัจจุบัน
@@ -2314,6 +2424,7 @@ function initBookingWizard() {
       const name = nameInput.value.trim();
       const phone = phoneInput.value.trim();
       const email = emailInput.value.trim();
+      const lineIdInput = document.getElementById('custVehicle')?.value.trim() || '';
       const userNote = document.getElementById('custCustomerNote')?.value.trim() || '';
       state.pendingUserNote = userNote;
 
@@ -2379,433 +2490,477 @@ function initBookingWizard() {
 
       // Generate Invoice
       const invoiceNumber = 'INV.' + getRunningNumber('invoice');
-      const invoiceAmount = calculateTotalFee();
-      const invoiceDate = state.selectedDate.toLocaleDateString(state.language === 'th' ? 'th-TH' : 'en-US', { day: 'numeric', month: 'long', year: 'numeric' });
+      const activeSession = {
+        holdId: state.currentHoldId,
+        holdExpiresAt: state.holdExpiresAt,
+        dateStr: dateStr,
+        slotsBooked: [...state.selectedSlots],
+        name: name,
+        phone: phone,
+        email: email,
+        lineIdInput: lineIdInput,
+        isCoachRequired: getRequireCoach(),
+        customerNotes: userNote,
+        invoiceNumber: invoiceNumber
+      };
 
-      document.getElementById('invoiceNumber').textContent = invoiceNumber;
-      document.getElementById('invoiceCustName').textContent = name;
-      document.getElementById('invoiceDate').textContent = invoiceDate;
-      document.getElementById('invoiceAmount').textContent = `${invoiceAmount.toLocaleString()} ฿`;
-      
-      // Reset Slip UI
-      state.currentSlipFile = null;
-      const fileInputEl = document.getElementById('slipUpload') || document.getElementById('slipInput'); if (fileInputEl) fileInputEl.value = '';
-      if (document.getElementById('slipValidationLoader')) document.getElementById('slipValidationLoader').style.display = 'none';
-      if (document.getElementById('promptPayBox')) document.getElementById('promptPayBox').style.display = 'block';
-      if (document.getElementById('slipUploadGroup')) document.getElementById('slipUploadGroup').style.display = 'block';
-      if (document.getElementById('receiptBox')) document.getElementById('receiptBox').style.display = 'none';
-      document.getElementById('btnConfirmPayment').style.display = 'block';
-      document.getElementById('btnFinishBooking').style.display = 'none';
-
-      // Hide booking modal, show invoice modal
+      // Hide booking modal, then open invoice modal
       state.isTransitioningToInvoice = true;
       closeModal();
-      document.getElementById('invoiceSlipModal').style.display = 'flex';
       state.isTransitioningToInvoice = false;
 
-      if (state.holdExpiresAt) {
-        const remainingMs = state.holdExpiresAt - Date.now();
-        if (remainingMs > 0) {
-          const totalSec = Math.ceil(remainingMs / 1000);
-          const mins = String(Math.floor(totalSec / 60)).padStart(2, '0');
-          const secs = String(totalSec % 60).padStart(2, '0');
-          const countdownEl = document.getElementById('holdCountdownText');
-          if (countdownEl) countdownEl.textContent = `${mins}:${secs}`;
-        }
+      openInvoiceSlipModal(activeSession);
+    });
+  }
+}
+
+function openInvoiceSlipModal(session) {
+  const dateStr = session.dateStr;
+  const slotsBooked = Array.isArray(session.slotsBooked) ? [...session.slotsBooked] : [...state.selectedSlots];
+  const name = session.name || '';
+  const phone = session.phone || '';
+  const email = session.email || '';
+  const lineIdInput = session.lineIdInput || '';
+  const invoiceNumber = session.invoiceNumber || ('INV.' + getRunningNumber('invoice'));
+  const sessionCoachRequired = (typeof session.isCoachRequired === 'boolean') ? session.isCoachRequired : getRequireCoach();
+
+  const invoiceAmount = calculateTotalFee();
+  const invoiceDate = state.selectedDate.toLocaleDateString(state.language === 'th' ? 'th-TH' : 'en-US', { day: 'numeric', month: 'long', year: 'numeric' });
+
+  document.getElementById('invoiceNumber').textContent = invoiceNumber;
+  document.getElementById('invoiceCustName').textContent = name;
+  document.getElementById('invoiceDate').textContent = invoiceDate;
+  document.getElementById('invoiceAmount').textContent = `${invoiceAmount.toLocaleString()} ฿`;
+
+  // Reset Slip UI
+  state.currentSlipFile = null;
+  const fileInputEl = document.getElementById('slipUpload') || document.getElementById('slipInput');
+  if (fileInputEl) fileInputEl.value = '';
+  if (document.getElementById('slipValidationLoader')) document.getElementById('slipValidationLoader').style.display = 'none';
+  if (document.getElementById('promptPayBox')) document.getElementById('promptPayBox').style.display = 'block';
+  if (document.getElementById('slipUploadGroup')) document.getElementById('slipUploadGroup').style.display = 'block';
+  if (document.getElementById('receiptBox')) document.getElementById('receiptBox').style.display = 'none';
+  document.getElementById('btnConfirmPayment').style.display = 'block';
+  document.getElementById('btnFinishBooking').style.display = 'none';
+
+  document.getElementById('invoiceSlipModal').style.display = 'flex';
+
+  // Persist active hold session to localStorage so returning from a banking app restores this modal cleanly
+  if (state.currentHoldId && state.holdExpiresAt) {
+    saveActiveHoldSession({
+      holdId: state.currentHoldId,
+      holdExpiresAt: state.holdExpiresAt,
+      dateStr: dateStr,
+      slotsBooked: slotsBooked,
+      name: name,
+      phone: phone,
+      email: email,
+      lineIdInput: lineIdInput,
+      isCoachRequired: sessionCoachRequired,
+      customerNotes: state.pendingUserNote || session.customerNotes || '',
+      invoiceNumber: invoiceNumber
+    });
+  }
+
+  if (state.holdExpiresAt) {
+    const remainingMs = state.holdExpiresAt - Date.now();
+    if (remainingMs > 0) {
+      const totalSec = Math.ceil(remainingMs / 1000);
+      const mins = String(Math.floor(totalSec / 60)).padStart(2, '0');
+      const secs = String(totalSec % 60).padStart(2, '0');
+      const countdownEl = document.getElementById('holdCountdownText');
+      if (countdownEl) countdownEl.textContent = `${mins}:${secs}`;
+    }
+  }
+
+  // Setup Slip Upload Flow
+  const btnConfirmPayment = document.getElementById('btnConfirmPayment');
+  const btnFinishBooking = document.getElementById('btnFinishBooking');
+  let receiptNumber = '';
+  // Guard flags: prevent double-click while processing, and prevent stale closures from
+  // a previous modal session from running when the modal is reopened.
+  let isConfirmProcessing = false;
+  let isFinishProcessing = false;
+
+  btnConfirmPayment.onclick = () => {
+    // Prevent double-click while image is being compressed
+    if (isConfirmProcessing) return;
+
+    const fileInput = document.getElementById('slipUpload') || document.getElementById('slipInput');
+    if (!fileInput.files || fileInput.files.length === 0) {
+      showToast('กรุณาแนบหลักฐานการโอนเงินก่อนแจ้งชำระ', 'error');
+      return;
+    }
+
+    const file = fileInput.files[0];
+
+    // 1. ตรวจสอบขนาดไฟล์รูปถ่ายจากมือถือ (ไม่เกิน 3MB)
+    if (file.size > 3 * 1024 * 1024) {
+      showToast(state.language === 'th' ? 'ขนาดไฟล์รูปภาพห้ามเกิน 3MB' : 'Image size cannot exceed 3MB', 'error');
+      return;
+    }
+
+    // 2. ตรวจสอบนามสกุลและประเภทไฟล์ (jpeg, png, jpg)
+    const allowedTypes = ['image/jpeg', 'image/jpg', 'image/png'];
+    const fileExt = file.name.split('.').pop().toLowerCase();
+    const allowedExts = ['jpeg', 'jpg', 'png'];
+    if (!allowedTypes.includes(file.type) && !allowedExts.includes(fileExt)) {
+      showToast(state.language === 'th' ? 'รองรับเฉพาะไฟล์รูปภาพ (jpeg, png, jpg) เท่านั้น' : 'Only image files (jpeg, png, jpg) are allowed', 'error');
+      return;
+    }
+
+    isConfirmProcessing = true; // Lock until image compression finishes
+    btnConfirmPayment.style.display = 'none';
+    document.getElementById('slipValidationLoader').style.display = 'block';
+
+    const handleSlipReadError = () => {
+      isConfirmProcessing = false;
+      if (document.getElementById('slipValidationLoader')) document.getElementById('slipValidationLoader').style.display = 'none';
+      btnConfirmPayment.style.display = 'block';
+      showToast(state.language === 'th' ? 'ไม่สามารถอ่านไฟล์รูปภาพได้ กรุณาลองใหม่' : 'Cannot read image file. Please try again.', 'error');
+    };
+
+    const finalizeSlipReady = (slipFile) => {
+      state.currentSlipFile = slipFile;
+      if (document.getElementById('slipValidationLoader')) document.getElementById('slipValidationLoader').style.display = 'none';
+      receiptNumber = 'R.' + invoiceNumber.replace('INV.', '');
+      document.getElementById('receiptNumber').textContent = receiptNumber;
+      if (document.getElementById('promptPayBox')) document.getElementById('promptPayBox').style.display = 'none';
+      if (document.getElementById('slipUploadGroup')) document.getElementById('slipUploadGroup').style.display = 'none';
+      document.getElementById('receiptBox').style.display = 'block';
+      btnFinishBooking.style.display = 'block';
+      isConfirmProcessing = false; // Unlock only after slip file is 100% ready
+    };
+
+    const reader = new FileReader();
+    reader.onerror = handleSlipReadError;
+    reader.onloadend = () => {
+      if (!reader.result) {
+        handleSlipReadError();
+        return;
       }
-      
-      // Setup Slip Upload Flow
-      const btnConfirmPayment = document.getElementById('btnConfirmPayment');
-      const btnFinishBooking = document.getElementById('btnFinishBooking');
-      let receiptNumber = '';
-      // Guard flags: prevent double-click while processing, and prevent stale closures from
-      // a previous modal session from running when the modal is reopened.
-      let isConfirmProcessing = false;
-      let isFinishProcessing = false;
-      
-      btnConfirmPayment.onclick = () => {
-        // Prevent double-click while image is being compressed
-        if (isConfirmProcessing) return;
+      const img = new Image();
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        const MAX_WIDTH = 800;
+        const MAX_HEIGHT = 800;
+        let width = img.width;
+        let height = img.height;
 
-        const fileInput = document.getElementById('slipUpload') || document.getElementById('slipInput');
-        if (!fileInput.files || fileInput.files.length === 0) {
-          showToast('กรุณาแนบหลักฐานการโอนเงินก่อนแจ้งชำระ', 'error');
-          return;
-        }
-
-        const file = fileInput.files[0];
-        
-        // 1. ตรวจสอบขนาดไฟล์รูปถ่ายจากมือถือ (ไม่เกิน 3MB)
-        if (file.size > 3 * 1024 * 1024) {
-          showToast(state.language === 'th' ? 'ขนาดไฟล์รูปภาพห้ามเกิน 3MB' : 'Image size cannot exceed 3MB', 'error');
-          return;
-        }
-
-        // 2. ตรวจสอบนามสกุลและประเภทไฟล์ (jpeg, png, jpg)
-        const allowedTypes = ['image/jpeg', 'image/jpg', 'image/png'];
-        const fileExt = file.name.split('.').pop().toLowerCase();
-        const allowedExts = ['jpeg', 'jpg', 'png'];
-        if (!allowedTypes.includes(file.type) && !allowedExts.includes(fileExt)) {
-          showToast(state.language === 'th' ? 'รองรับเฉพาะไฟล์รูปภาพ (jpeg, png, jpg) เท่านั้น' : 'Only image files (jpeg, png, jpg) are allowed', 'error');
-          return;
-        }
-
-        isConfirmProcessing = true; // Lock until image compression finishes
-        btnConfirmPayment.style.display = 'none';
-        document.getElementById('slipValidationLoader').style.display = 'block';
-
-        const handleSlipReadError = () => {
-          isConfirmProcessing = false;
-          if (document.getElementById('slipValidationLoader')) document.getElementById('slipValidationLoader').style.display = 'none';
-          btnConfirmPayment.style.display = 'block';
-          showToast(state.language === 'th' ? 'ไม่สามารถอ่านไฟล์รูปภาพได้ กรุณาลองใหม่' : 'Cannot read image file. Please try again.', 'error');
-        };
-
-        const finalizeSlipReady = (slipFile) => {
-          state.currentSlipFile = slipFile;
-          if (document.getElementById('slipValidationLoader')) document.getElementById('slipValidationLoader').style.display = 'none';
-          receiptNumber = 'R.' + invoiceNumber.replace('INV.', '');
-          document.getElementById('receiptNumber').textContent = receiptNumber;
-          if (document.getElementById('promptPayBox')) document.getElementById('promptPayBox').style.display = 'none';
-          if (document.getElementById('slipUploadGroup')) document.getElementById('slipUploadGroup').style.display = 'none';
-          document.getElementById('receiptBox').style.display = 'block';
-          btnFinishBooking.style.display = 'block';
-          isConfirmProcessing = false; // Unlock only after slip file is 100% ready
-        };
-        
-        const reader = new FileReader();
-        reader.onerror = handleSlipReadError;
-        reader.onloadend = () => {
-          if (!reader.result) {
-            handleSlipReadError();
-            return;
+        if (width > height) {
+          if (width > MAX_WIDTH) {
+            height *= MAX_WIDTH / width;
+            width = MAX_WIDTH;
           }
-          const img = new Image();
-          img.onload = () => {
-            const canvas = document.createElement('canvas');
-            const MAX_WIDTH = 800;
-            const MAX_HEIGHT = 800;
-            let width = img.width;
-            let height = img.height;
+        } else {
+          if (height > MAX_HEIGHT) {
+            width *= MAX_HEIGHT / height;
+            height = MAX_HEIGHT;
+          }
+        }
 
-            if (width > height) {
-              if (width > MAX_WIDTH) {
-                height *= MAX_WIDTH / width;
-                width = MAX_WIDTH;
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, width, height);
+
+        receiptNumber = 'R.' + invoiceNumber.replace('INV.', '');
+
+        // Wait for canvas.toBlob to finish before showing btnFinishBooking; fallback to original file (<= 3MB) if blob is null
+        try {
+          canvas.toBlob((blob) => {
+            if (blob) {
+              let finalFile = blob;
+              try {
+                finalFile = new File([blob], `${receiptNumber}.jpg`, { type: 'image/jpeg' });
+              } catch (fileCtorErr) {
+                blob.name = `${receiptNumber}.jpg`;
               }
+              finalizeSlipReady(finalFile);
             } else {
-              if (height > MAX_HEIGHT) {
-                width *= MAX_HEIGHT / height;
-                height = MAX_HEIGHT;
-              }
-            }
-            
-            canvas.width = width;
-            canvas.height = height;
-            const ctx = canvas.getContext('2d');
-            ctx.drawImage(img, 0, 0, width, height);
-
-            receiptNumber = 'R.' + invoiceNumber.replace('INV.', '');
-
-            // Wait for canvas.toBlob to finish before showing btnFinishBooking; fallback to original file (<= 3MB) if blob is null
-            try {
-              canvas.toBlob((blob) => {
-                if (blob) {
-                  let finalFile = blob;
-                  try {
-                    finalFile = new File([blob], `${receiptNumber}.jpg`, { type: 'image/jpeg' });
-                  } catch (fileCtorErr) {
-                    blob.name = `${receiptNumber}.jpg`;
-                  }
-                  finalizeSlipReady(finalFile);
-                } else {
-                  finalizeSlipReady(file);
-                }
-              }, 'image/jpeg', 0.7);
-            } catch (toBlobErr) {
               finalizeSlipReady(file);
             }
-          };
-          img.onerror = handleSlipReadError;
-          img.src = reader.result;
-        };
-        reader.readAsDataURL(file);
-      };
-      
-      btnFinishBooking.onclick = async () => {
-        // Prevent double-click while booking/upload is in progress
-        if (isFinishProcessing) return;
-        isFinishProcessing = true;
-
-        try {
-          const slotsBooked = [...state.selectedSlots]; // Capture slots before they are cleared
-          const fileInputEl = document.getElementById('slipUpload') || document.getElementById('slipInput');
-          const slipFileToUpload = state.currentSlipFile || (fileInputEl && fileInputEl.files && fileInputEl.files[0]) || null;
-
-          if (supabaseClient && !slipFileToUpload) {
-            showToast(state.language === 'th' ? 'ไม่พบไฟล์สลิป กรุณาแนบหลักฐานการโอนเงินใหม่อีกครั้ง' : 'Payment slip file missing. Please re-attach your slip.', 'error');
-            return;
-          }
-
-          showToast(translations[state.language].toastGasSyncing, 'info');
-
-          const lineIdInput = document.getElementById('custVehicle')?.value.trim() || '';
-
-          let hasCollision = false;
-          let hasError = false;
-          let gasErrorMessage = '';
-
-          // 1. Upload payment slip to Supabase Storage if file exists
-          let slipUrl = '';
-          if (slipFileToUpload && supabaseClient) {
-            try {
-              const rawName = slipFileToUpload.name || `${receiptNumber}.jpg`;
-              const fileExt = rawName.split('.').pop() || 'jpg';
-              const timestamp = Date.now();
-              const fileName = `${receiptNumber}_${timestamp}.${fileExt}`;
-              const { data, error: uploadError } = await supabaseClient.storage
-                .from('slips')
-                .upload(fileName, slipFileToUpload);
-
-              if (uploadError) throw uploadError;
-
-              const { data: { publicUrl } } = supabaseClient.storage
-                .from('slips')
-                .getPublicUrl(fileName);
-              
-              slipUrl = publicUrl;
-            } catch (err) {
-              console.error("Storage upload failed:", err);
-              showToast(state.language === 'th' 
-                ? 'อัปโหลดหลักฐานการชำระเงินไม่สำเร็จ กรุณาลองใหม่อีกครั้ง' 
-                : 'Failed to upload payment slip. Please try again.', 'error');
-              return;
-            }
-          }
-
-          // Close modal after successful upload
-          document.getElementById('invoiceSlipModal').style.display = 'none';
-
-          // Stop hold timer interval and clear hold session
-          if (state.holdTimerInterval) {
-            clearInterval(state.holdTimerInterval);
-            state.holdTimerInterval = null;
-          }
-          const activeHoldId = state.currentHoldId;
-          state.currentHoldId = null;
-          state.holdExpiresAt = null;
-
-          const isCoachRequired = getRequireCoach();
-          const customerNotesForNotif = String(state.pendingUserNote || '').trim();
-
-          // 2. Insert/Update bookings in Supabase atomically via RPC
-          let batchResult;
-          if (supabaseClient) {
-            batchResult = await confirmBatchBookingsInSupabase({
-              dateStr,
-              slotsBooked,
-              name,
-              phone,
-              email,
-              lineIdInput,
-              lineUserId: state.liffProfile ? state.liffProfile.userId : '',
-              slipUrl,
-              invoiceNumber,
-              receiptNumber,
-              isCoachRequired,
-              activeHoldId,
-              customerNotes: state.pendingUserNote || '',
-              court: "Main Court"
-            });
-          } else {
-            batchResult = { status: "local" };
-          }
-
-          if (batchResult && batchResult.status === "collision") {
-            hasCollision = true;
-            if (batchResult.conflictSlots && batchResult.conflictSlots.length > 0) {
-              gasErrorMessage = batchResult.conflictSlots.join(', ');
-            }
-          } else if (batchResult && batchResult.status === "local") {
-            for (const slot of slotsBooked) {
-              const bookingId = generateUUID();
-              const slotPrice = getSlotPrice(slot);
-              const newBooking = {
-                id: bookingId,
-                date: dateStr,
-                slot: slot,
-                name: name,
-                phone: phone,
-                email: email,
-                lineIdInput: lineIdInput,
-                lineUserId: state.liffProfile ? state.liffProfile.userId : '',
-                slipUrl: slipUrl,
-                court: "Main Court",
-                requireCoach: isCoachRequired,
-                fee: slotPrice,
-                invoiceNo: invoiceNumber,
-                receiptNo: receiptNumber,
-                customerNotes: state.pendingUserNote || '',
-                adminNotes: ''
-              };
-              state.bookings.push(newBooking);
-              const courtTx = {
-                id: 'tx_b_' + bookingId,
-                date: dateStr,
-                type: 'income',
-                category: 'Court Rental',
-                amount: slotPrice,
-                description: `ค่าเช่าสนาม: คุณ ${name} (${slot}) [Receipt: ${receiptNumber}]` + (isCoachRequired ? ' (+โค้ช)' : '')
-              };
-              await addTransactionToSupabase(courtTx);
-            }
-          } else if (batchResult && batchResult.status !== "success") {
-            hasError = true;
-            if (batchResult.message) {
-              gasErrorMessage = batchResult.message;
-            }
-          }
-
-          saveStateToStorage();
-
-          state.selectedSlots = [];
-          state.pendingUserNote = '';
-          showSummaryPanel(); // Resets back to 0 ฿
-
-          if (hasCollision) {
-            const conflictText = gasErrorMessage ? ` (${gasErrorMessage})` : '';
-            showToast(translations[state.language].toastBookingCollision + conflictText, 'error');
-          } else if (hasError) {
-            let errorMsg = translations[state.language].toastGasFail;
-            if (gasErrorMessage) {
-              errorMsg += `: ${gasErrorMessage}`;
-            }
-            showToast(errorMsg, 'error');
-          } else {
-            // Supabase recorded 100% successfully!
-            showToast(translations[state.language].toastBookingSuccess, 'success');
-
-             // Reset coach selection to default "No Coach" for next booking
-             const noCoachRadio = document.getElementById('coachNoRadio');
-             const yesCoachRadio = document.getElementById('coachYesRadio');
-             if (noCoachRadio && yesCoachRadio) {
-               noCoachRadio.checked = true;
-               yesCoachRadio.checked = false;
-               state.requireCoach = false;
-             }
-
-             // Save booking profile to localStorage for auto-filling next time
-             try {
-               localStorage.setItem('bookingProfile', JSON.stringify({
-                 name: name,
-                 phone: phone,
-                 email: email,
-                 carPlate: lineIdInput
-               }));
-             } catch (e) {
-               console.error("Failed to save booking profile to localStorage:", e);
-             }
-
-             // Trigger notifications & Google Sheets/Calendar sync via GAS (ONLY AFTER SUPABASE SUCCEEDS!)
-             if (state.config.gasUrl) {
-               sendBookingConfirmationNotifications({
-                 bookingKey: invoiceNumber,
-                 name: name,
-                 phone: phone,
-                 email: email,
-                 date: dateStr,
-                 slots: slotsBooked,
-                 invoiceNo: invoiceNumber,
-                 receiptNo: receiptNumber || ('R.' + invoiceNumber.replace('INV.', '')),
-                 lineIdInput: lineIdInput,
-                 lineUserId: state.liffProfile ? state.liffProfile.userId : '',
-                 requireCoach: isCoachRequired,
-                 customerNotes: customerNotesForNotif,
-                 slipUrl: slipUrl,
-                 court: "Main Court"
-               });
-             }
-          }
-
-          // Clean up temporary slip file reference
-          state.currentSlipFile = null;
-
-          await fetchBookingsFromSupabase(false, { dateOnly: dateStr, fullCols: state.isAdminLoggedIn, includeConfig: false });
-          if (state.isAdminLoggedIn) {
-            await fetchTransactionsFromSupabase();
-          }
-          renderCalendar();
-          renderTimeSlotsUI();
-          if (state.isAdminLoggedIn && document.getElementById('admin').classList.contains('active')) {
-            renderAdminDashboard();
-          }
-        } finally {
-          isFinishProcessing = false; // Always unlock after entire flow completes or errors out
+          }, 'image/jpeg', 0.7);
+        } catch (toBlobErr) {
+          finalizeSlipReady(file);
         }
       };
+      img.onerror = handleSlipReadError;
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  };
 
-      async function sendBookingConfirmationNotifications(info) {
+  btnFinishBooking.onclick = async () => {
+    // Prevent double-click while booking/upload is in progress
+    if (isFinishProcessing) return;
+    isFinishProcessing = true;
+
+    try {
+      const currentSlotsBooked = state.selectedSlots.length > 0 ? [...state.selectedSlots] : [...slotsBooked];
+      const fileInputEl = document.getElementById('slipUpload') || document.getElementById('slipInput');
+      const slipFileToUpload = state.currentSlipFile || (fileInputEl && fileInputEl.files && fileInputEl.files[0]) || null;
+
+      if (supabaseClient && !slipFileToUpload) {
+        showToast(state.language === 'th' ? 'ไม่พบไฟล์สลิป กรุณาแนบหลักฐานการโอนเงินใหม่อีกครั้ง' : 'Payment slip file missing. Please re-attach your slip.', 'error');
+        return;
+      }
+
+      showToast(translations[state.language].toastGasSyncing, 'info');
+
+      let hasCollision = false;
+      let hasError = false;
+      let gasErrorMessage = '';
+
+      // 1. Upload payment slip to Supabase Storage if file exists
+      let slipUrl = '';
+      if (slipFileToUpload && supabaseClient) {
         try {
-          const payload = {
-            action: "sendConfirmation",
-            ...info
-          };
-          sendGasRequest(payload)
-            .then(async res => {
-              if (!res) {
-                console.error("GAS returned null/empty response.");
-                showToast(state.language === 'th' ? "การซิงก์ Google ไม่ตอบกลับ" : "Google sync did not respond", 'error');
-                return;
-              }
-              if (res.status === "error") {
-                console.error("GAS returned error:", res.message || res);
-                showToast((state.language === 'th' ? "การส่งข้อมูล Google ล้มเหลว: " : "Google sync error: ") + (res.message || "Unknown error"), 'error');
-                return;
-              }
-              if (res.status === "warning" && res.warnings) {
-                console.warn("GAS notification warnings:", res.warnings);
-              }
-              if ((res.status === "success" || res.status === "warning") && res.calendarEventIds && res.uuids && supabaseClient) {
-                for (let i = 0; i < res.uuids.length; i++) {
-                  const bId = res.uuids[i];
-                  const cId = res.calendarEventIds[i];
-                  if (bId && cId) {
-                    const { error } = await supabaseClient
-                      .from('bookings')
-                      .update({ calendar_event_id: cId })
-                      .eq('id', bId);
-                    if (error) {
-                      console.error("Failed to update calendar_event_id in Supabase for booking", bId, error);
-                    } else {
-                      const localB = state.bookings.find(b => b.id === bId);
-                      if (localB) {
-                        localB.calendarEventId = cId;
-                      }
-                    }
-                  }
-                }
-                saveStateToStorage();
-              }
-            })
-            .catch(err => {
-              console.error("GAS notification trigger failed:", err);
-              showToast(state.language === 'th' ? "เกิดข้อผิดพลาดในการเชื่อมต่อ Google" : "Google connection failed", 'error');
-            });
-        } catch (e) {
-          console.error("Error triggering booking notifications:", e);
+          const rawName = slipFileToUpload.name || `${receiptNumber}.jpg`;
+          const fileExt = rawName.split('.').pop() || 'jpg';
+          const timestamp = Date.now();
+          const fileName = `${receiptNumber}_${timestamp}.${fileExt}`;
+          const { data, error: uploadError } = await supabaseClient.storage
+            .from('slips')
+            .upload(fileName, slipFileToUpload);
+
+          if (uploadError) throw uploadError;
+
+          const { data: { publicUrl } } = supabaseClient.storage
+            .from('slips')
+            .getPublicUrl(fileName);
+
+          slipUrl = publicUrl;
+        } catch (err) {
+          console.error("Storage upload failed:", err);
+          showToast(state.language === 'th'
+            ? 'อัปโหลดหลักฐานการชำระเงินไม่สำเร็จ กรุณาลองใหม่อีกครั้ง'
+            : 'Failed to upload payment slip. Please try again.', 'error');
+          return;
         }
       }
-      
-      // Close invoice modal if clicked X
-      document.getElementById('btnInvoiceClose').onclick = () => {
-        document.getElementById('invoiceSlipModal').style.display = 'none';
-        releaseSlotHold(false);
-        state.selectedSlots = [];
-        showSummaryPanel();
-        renderTimeSlots();
-      };
 
-    });
+      // Close modal after successful upload
+      document.getElementById('invoiceSlipModal').style.display = 'none';
+
+      // Stop hold timer interval and clear hold session
+      if (state.holdTimerInterval) {
+        clearInterval(state.holdTimerInterval);
+        state.holdTimerInterval = null;
+      }
+      const activeHoldId = state.currentHoldId;
+      state.currentHoldId = null;
+      state.holdExpiresAt = null;
+      clearActiveHoldSession();
+
+      const isCoachRequired = sessionCoachRequired;
+      const customerNotesForNotif = String(state.pendingUserNote || session.customerNotes || '').trim();
+
+      // 2. Insert/Update bookings in Supabase atomically via RPC
+      let batchResult;
+      if (supabaseClient) {
+        batchResult = await confirmBatchBookingsInSupabase({
+          dateStr,
+          slotsBooked: currentSlotsBooked,
+          name,
+          phone,
+          email,
+          lineIdInput,
+          lineUserId: state.liffProfile ? state.liffProfile.userId : '',
+          slipUrl,
+          invoiceNumber,
+          receiptNumber,
+          isCoachRequired,
+          activeHoldId,
+          customerNotes: customerNotesForNotif,
+          court: "Main Court"
+        });
+      } else {
+        batchResult = { status: "local" };
+      }
+
+      if (batchResult && batchResult.status === "collision") {
+        hasCollision = true;
+        if (batchResult.conflictSlots && batchResult.conflictSlots.length > 0) {
+          gasErrorMessage = batchResult.conflictSlots.join(', ');
+        }
+      } else if (batchResult && batchResult.status === "local") {
+        for (const slot of currentSlotsBooked) {
+          const bookingId = generateUUID();
+          const slotPrice = getSlotPrice(slot);
+          const newBooking = {
+            id: bookingId,
+            date: dateStr,
+            slot: slot,
+            name: name,
+            phone: phone,
+            email: email,
+            lineIdInput: lineIdInput,
+            lineUserId: state.liffProfile ? state.liffProfile.userId : '',
+            slipUrl: slipUrl,
+            court: "Main Court",
+            requireCoach: isCoachRequired,
+            fee: slotPrice,
+            invoiceNo: invoiceNumber,
+            receiptNo: receiptNumber,
+            customerNotes: customerNotesForNotif,
+            adminNotes: ''
+          };
+          state.bookings.push(newBooking);
+          const courtTx = {
+            id: 'tx_b_' + bookingId,
+            date: dateStr,
+            type: 'income',
+            category: 'Court Rental',
+            amount: slotPrice,
+            description: `ค่าเช่าสนาม: คุณ ${name} (${slot}) [Receipt: ${receiptNumber}]` + (isCoachRequired ? ' (+โค้ช)' : '')
+          };
+          await addTransactionToSupabase(courtTx);
+        }
+      } else if (batchResult && batchResult.status !== "success") {
+        hasError = true;
+        if (batchResult.message) {
+          gasErrorMessage = batchResult.message;
+        }
+      }
+
+      saveStateToStorage();
+
+      state.selectedSlots = [];
+      state.pendingUserNote = '';
+      showSummaryPanel(); // Resets back to 0 ฿
+
+      if (hasCollision) {
+        const conflictText = gasErrorMessage ? ` (${gasErrorMessage})` : '';
+        showToast(translations[state.language].toastBookingCollision + conflictText, 'error');
+      } else if (hasError) {
+        let errorMsg = translations[state.language].toastGasFail;
+        if (gasErrorMessage) {
+          errorMsg += `: ${gasErrorMessage}`;
+        }
+        showToast(errorMsg, 'error');
+      } else {
+        // Supabase recorded 100% successfully!
+        showToast(translations[state.language].toastBookingSuccess, 'success');
+
+        // Reset coach selection to default "No Coach" for next booking
+        const noCoachRadio = document.getElementById('coachNoRadio');
+        const yesCoachRadio = document.getElementById('coachYesRadio');
+        if (noCoachRadio && yesCoachRadio) {
+          noCoachRadio.checked = true;
+          yesCoachRadio.checked = false;
+          state.requireCoach = false;
+        }
+
+        // Save booking profile to localStorage for auto-filling next time
+        try {
+          localStorage.setItem('bookingProfile', JSON.stringify({
+            name: name,
+            phone: phone,
+            email: email,
+            carPlate: lineIdInput
+          }));
+        } catch (e) {
+          console.error("Failed to save booking profile to localStorage:", e);
+        }
+
+        // Trigger notifications & Google Sheets/Calendar sync via GAS (ONLY AFTER SUPABASE SUCCEEDS!)
+        if (state.config.gasUrl) {
+          sendBookingConfirmationNotifications({
+            bookingKey: invoiceNumber,
+            name: name,
+            phone: phone,
+            email: email,
+            date: dateStr,
+            slots: currentSlotsBooked,
+            invoiceNo: invoiceNumber,
+            receiptNo: receiptNumber || ('R.' + invoiceNumber.replace('INV.', '')),
+            lineIdInput: lineIdInput,
+            lineUserId: state.liffProfile ? state.liffProfile.userId : '',
+            requireCoach: isCoachRequired,
+            customerNotes: customerNotesForNotif,
+            slipUrl: slipUrl,
+            court: "Main Court"
+          });
+        }
+      }
+
+      // Clean up temporary slip file reference
+      state.currentSlipFile = null;
+
+      await fetchBookingsFromSupabase(false, { dateOnly: dateStr, fullCols: state.isAdminLoggedIn, includeConfig: false });
+      if (state.isAdminLoggedIn) {
+        await fetchTransactionsFromSupabase();
+      }
+      renderCalendar();
+      renderTimeSlotsUI();
+      if (state.isAdminLoggedIn && document.getElementById('admin').classList.contains('active')) {
+        renderAdminDashboard();
+      }
+    } finally {
+      isFinishProcessing = false; // Always unlock after entire flow completes or errors out
+    }
+  };
+
+  // Close invoice modal if clicked X
+  document.getElementById('btnInvoiceClose').onclick = () => {
+    document.getElementById('invoiceSlipModal').style.display = 'none';
+    releaseSlotHold(false);
+    state.selectedSlots = [];
+    showSummaryPanel();
+    renderTimeSlots();
+  };
+}
+
+async function sendBookingConfirmationNotifications(info) {
+  try {
+    const payload = {
+      action: "sendConfirmation",
+      ...info
+    };
+    sendGasRequest(payload)
+      .then(async res => {
+        if (!res) {
+          console.error("GAS returned null/empty response.");
+          showToast(state.language === 'th' ? "การซิงก์ Google ไม่ตอบกลับ" : "Google sync did not respond", 'error');
+          return;
+        }
+        if (res.status === "error") {
+          console.error("GAS returned error:", res.message || res);
+          showToast((state.language === 'th' ? "การส่งข้อมูล Google ล้มเหลว: " : "Google sync error: ") + (res.message || "Unknown error"), 'error');
+          return;
+        }
+        if (res.status === "warning" && res.warnings) {
+          console.warn("GAS notification warnings:", res.warnings);
+        }
+        if ((res.status === "success" || res.status === "warning") && res.calendarEventIds && res.uuids && supabaseClient) {
+          for (let i = 0; i < res.uuids.length; i++) {
+            const bId = res.uuids[i];
+            const cId = res.calendarEventIds[i];
+            if (bId && cId) {
+              const { error } = await supabaseClient
+                .from('bookings')
+                .update({ calendar_event_id: cId })
+                .eq('id', bId);
+              if (error) {
+                console.error("Failed to update calendar_event_id in Supabase for booking", bId, error);
+              } else {
+                const localB = state.bookings.find(b => b.id === bId);
+                if (localB) {
+                  localB.calendarEventId = cId;
+                }
+              }
+            }
+          }
+          saveStateToStorage();
+        }
+      })
+      .catch(err => {
+        console.error("GAS notification trigger failed:", err);
+        showToast(state.language === 'th' ? "เกิดข้อผิดพลาดในการเชื่อมต่อ Google" : "Google connection failed", 'error');
+      });
+  } catch (e) {
+    console.error("Error triggering booking notifications:", e);
   }
 }
 
@@ -5321,6 +5476,7 @@ async function init() {
   initAdminAuth();
   initAdminForms();
   initBookingSearch();
+  restoreActiveHoldSessionIfAny();
 
   const txDateInput = document.getElementById('txDate');
   if (txDateInput) {
