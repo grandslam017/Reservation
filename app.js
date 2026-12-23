@@ -1125,11 +1125,13 @@ function mapSupabaseBookingRow(b) {
   const isPendingHold = (b.status === 'pending_hold');
   let expTime = null;
   let hId = null;
+  let holdInvoiceNo = "";
   if (isPendingHold && notes.includes('[pending_hold:')) {
-    const match = notes.match(/\[pending_hold:(\d+):([^\]]+)\]/);
+    const match = notes.match(/\[pending_hold:(\d+):([^:\]]+)(?::([^\]]+))?\]/);
     if (match) {
       expTime = parseInt(match[1], 10);
       hId = match[2];
+      holdInvoiceNo = match[3] || "";
     }
   }
   let rawDate = b.booking_date;
@@ -1943,7 +1945,7 @@ async function restoreActiveHoldSessionIfAny() {
   }
 
   if (supabaseClient) {
-    const allSlotsStillHeldByMe = saved.slotsBooked.every(slot =>
+    let allSlotsStillHeldByMe = saved.slotsBooked.every(slot =>
       state.bookings.some(b =>
         isSameDate(b.date, saved.dateStr) &&
         isSameSlot(b.slot, slot) &&
@@ -1951,6 +1953,35 @@ async function restoreActiveHoldSessionIfAny() {
         b.holdId === saved.holdId
       )
     );
+    if (!allSlotsStillHeldByMe) {
+      try {
+        const { data: dbRows, error: dbErr } = await supabaseClient
+          .from('bookings')
+          .select('id,booking_date,time_slot,status,admin_notes')
+          .eq('status', 'pending_hold')
+          .like('admin_notes', `%${saved.holdId}%`);
+        if (!dbErr && Array.isArray(dbRows) && dbRows.length > 0) {
+          const mappedRows = dbRows.map(mapSupabaseBookingRow).filter(b =>
+            b.status === 'pending_hold' &&
+            b.holdId === saved.holdId &&
+            b.holdExpiresAt &&
+            Date.now() < b.holdExpiresAt
+          );
+          allSlotsStillHeldByMe = saved.slotsBooked.every(slot =>
+            mappedRows.some(b => isSameDate(b.date, saved.dateStr) && isSameSlot(b.slot, slot))
+          );
+          if (allSlotsStillHeldByMe) {
+            mappedRows.forEach(mr => {
+              if (!state.bookings.some(existing => existing.id === mr.id)) {
+                state.bookings.push(mr);
+              }
+            });
+          }
+        }
+      } catch (e) {
+        console.warn("Direct Supabase hold check failed:", e);
+      }
+    }
     if (!allSlotsStillHeldByMe) {
       clearActiveHoldSession();
       return;
@@ -1969,23 +2000,27 @@ async function restoreActiveHoldSessionIfAny() {
     }
   }
 
-  const dateParts = String(saved.dateStr).split('-').map(Number);
+  applyRestoredHoldSession({ ...saved, fromRestore: true });
+}
+
+function applyRestoredHoldSession(session) {
+  const dateParts = String(session.dateStr).split('-').map(Number);
   if (dateParts.length === 3 && !dateParts.some(isNaN)) {
     state.selectedDate = new Date(dateParts[0], dateParts[1] - 1, dateParts[2]);
     state.currentDate = new Date(dateParts[0], dateParts[1] - 1, 1);
   }
 
-  state.currentHoldId = saved.holdId;
-  state.holdExpiresAt = saved.holdExpiresAt;
-  state.selectedSlots = [...saved.slotsBooked];
-  state.pendingUserNote = saved.customerNotes || '';
-  state.requireCoach = !!saved.isCoachRequired;
+  state.currentHoldId = session.holdId;
+  state.holdExpiresAt = session.holdExpiresAt;
+  state.selectedSlots = [...session.slotsBooked];
+  state.pendingUserNote = session.customerNotes || '';
+  state.requireCoach = !!session.isCoachRequired;
 
   const noCoachRadio = document.getElementById('coachNoRadio');
   const yesCoachRadio = document.getElementById('coachYesRadio');
   if (noCoachRadio && yesCoachRadio) {
-    yesCoachRadio.checked = !!saved.isCoachRequired;
-    noCoachRadio.checked = !saved.isCoachRequired;
+    yesCoachRadio.checked = !!session.isCoachRequired;
+    noCoachRadio.checked = !session.isCoachRequired;
   }
 
   renderCalendar();
@@ -1993,13 +2028,192 @@ async function restoreActiveHoldSessionIfAny() {
   showSummaryPanel();
   startHoldTimer();
 
-  openInvoiceSlipModal(saved);
+  openInvoiceSlipModal({ ...session, fromRestore: true });
   showToast(
     state.language === 'th'
       ? 'กู้คืนรายการที่อยู่ระหว่างรอแนบสลิปให้อัตโนมัติแล้ว กรุณาแนบสลิปภายในเวลาที่เหลือ'
       : 'Restored your active payment session. Please upload your slip before the timer expires.',
     'info'
   );
+}
+
+function buildSessionFromPendingHoldRows(rows) {
+  if (!Array.isArray(rows) || rows.length === 0) return null;
+  const nowTs = Date.now();
+  const validRows = rows.filter(r => {
+    const match = (r.admin_notes || '').match(/\[pending_hold:(\d+):([^:\]]+)(?::([^\]]+))?\]/);
+    if (!match) return false;
+    const expTime = parseInt(match[1], 10);
+    return r.status === 'pending_hold' && expTime && nowTs < expTime;
+  });
+  if (validRows.length === 0) return null;
+
+  const first = validRows[0];
+  const match = (first.admin_notes || '').match(/\[pending_hold:(\d+):([^:\]]+)(?::([^\]]+))?\]/);
+  const expTime = parseInt(match[1], 10);
+  const holdId = match[2];
+  const parsedInvNo = match[3] || '';
+  const sameGroupRows = validRows.filter(r => (r.admin_notes || '').includes(holdId));
+  const rawDate = typeof first.booking_date === 'string' ? first.booking_date.split('T')[0].trim() : formatDateString(first.booking_date);
+  const rawPhone = String(first.phone || '').trim();
+  const rawEmail = String(first.email || '').trim();
+  const rawName = String(first.customer_name || '').trim();
+
+  if (!rawName || rawName === 'ลูกค้ากำลังโอนเงิน') {
+    return null;
+  }
+
+  return {
+    holdId: holdId,
+    holdExpiresAt: expTime,
+    dateStr: rawDate,
+    slotsBooked: sameGroupRows.map(r => r.time_slot),
+    name: rawName,
+    phone: rawPhone === '0800000000' ? '' : rawPhone,
+    email: rawEmail === 'hold@grandslam.com' ? '' : rawEmail,
+    lineIdInput: String(first.line_id_input || '').trim(),
+    isCoachRequired: !!first.require_coach,
+    customerNotes: String(first.customer_notes || '').trim(),
+    invoiceNumber: parsedInvNo || ('INV.' + getRunningNumber('invoice'))
+  };
+}
+
+async function restoreActiveHoldByLiffUserId(lineUserId) {
+  if (!supabaseClient || !lineUserId || state.currentHoldId) return;
+  try {
+    const { data: rows, error } = await supabaseClient
+      .from('bookings')
+      .select('booking_date,time_slot,customer_name,phone,email,line_id_input,line_user_id,require_coach,customer_notes,status,admin_notes')
+      .eq('status', 'pending_hold')
+      .eq('line_user_id', lineUserId);
+
+    if (error || !Array.isArray(rows) || rows.length === 0) return;
+
+    const session = buildSessionFromPendingHoldRows(rows);
+    if (!session) return;
+
+    saveActiveHoldSession(session);
+    applyRestoredHoldSession(session);
+  } catch (err) {
+    console.warn("LIFF hold recovery check failed:", err);
+  }
+}
+
+function openResumeHoldModal(dateStr, slot, bookedEntry) {
+  const modal = document.getElementById('resumeHoldModal');
+  const slotTextEl = document.getElementById('resumeHoldSlotText');
+  const inputEl = document.getElementById('resumeHoldVerifyInput');
+  const errEl = document.getElementById('resumeHoldErrorText');
+  const btnClose = document.getElementById('btnResumeHoldClose');
+  const btnCancel = document.getElementById('btnResumeHoldCancel');
+  const btnConfirm = document.getElementById('btnResumeHoldConfirm');
+
+  if (!modal || !inputEl || !btnConfirm) return;
+
+  if (slotTextEl) slotTextEl.textContent = `${dateStr} (${slot})`;
+  inputEl.value = '';
+  if (errEl) {
+    errEl.style.display = 'none';
+    errEl.textContent = '';
+  }
+
+  try {
+    const savedProfile = localStorage.getItem('bookingProfile');
+    if (savedProfile) {
+      const profile = JSON.parse(savedProfile);
+      if (profile.phone) inputEl.value = profile.phone;
+      else if (profile.name) inputEl.value = profile.name;
+    }
+  } catch (e) {}
+
+  modal.style.display = 'flex';
+
+  const closeResumeModal = () => {
+    modal.style.display = 'none';
+  };
+  if (btnClose) btnClose.onclick = closeResumeModal;
+  if (btnCancel) btnCancel.onclick = closeResumeModal;
+
+  btnConfirm.onclick = async () => {
+    const rawInput = String(inputEl.value || '').trim();
+    if (rawInput.length < 2) {
+      if (errEl) {
+        errEl.textContent = state.language === 'th' ? 'กรุณากรอกชื่อหรือเบอร์โทรศัพท์ที่ใช้จอง' : 'Please enter your booking name or phone number.';
+        errEl.style.display = 'block';
+      }
+      return;
+    }
+
+    if (!supabaseClient) {
+      closeResumeModal();
+      return;
+    }
+
+    btnConfirm.disabled = true;
+    try {
+      let query = supabaseClient
+        .from('bookings')
+        .select('booking_date,time_slot,customer_name,phone,email,line_id_input,line_user_id,require_coach,customer_notes,status,admin_notes')
+        .eq('booking_date', dateStr)
+        .eq('status', 'pending_hold');
+
+      if (bookedEntry && bookedEntry.holdId) {
+        query = query.like('admin_notes', `%${bookedEntry.holdId}%`);
+      } else {
+        query = query.eq('time_slot', slot);
+      }
+
+      const { data: holdRows, error } = await query;
+      if (error || !Array.isArray(holdRows) || holdRows.length === 0) {
+        if (errEl) {
+          errEl.textContent = state.language === 'th' ? 'รายการนี้อาจหมดเวลา 3 นาทีแล้ว กรุณารีเฟรชและจองใหม่อีกครั้ง' : 'This session may have expired. Please refresh and book again.';
+          errEl.style.display = 'block';
+        }
+        await fetchBookingsFromSupabase(true, { dateOnly: dateStr, includeConfig: false });
+        renderTimeSlotsUI();
+        return;
+      }
+
+      const session = buildSessionFromPendingHoldRows(holdRows);
+      if (!session) {
+        if (errEl) {
+          errEl.textContent = state.language === 'th' ? 'ผู้จองยังกรอกข้อมูลไม่ถึงขั้นตอนชำระเงิน หรือหมดเวลา 3 นาทีแล้ว' : 'Booking details were not submitted before closing or session expired.';
+          errEl.style.display = 'block';
+        }
+        return;
+      }
+
+      const inputDigits = rawInput.replace(/\D/g, '');
+      const savedDigits = String(session.phone || '').replace(/\D/g, '');
+      const inputNormName = rawInput.replace(/\s+/g, ' ').toLowerCase();
+      const savedNormName = String(session.name || '').replace(/\s+/g, ' ').toLowerCase();
+
+      const phoneMatched = savedDigits.length >= 6 && inputDigits.length >= 6 && inputDigits === savedDigits;
+      const nameMatched = savedNormName.length >= 2 && inputNormName === savedNormName;
+
+      if (!phoneMatched && !nameMatched) {
+        if (errEl) {
+          errEl.textContent = state.language === 'th'
+            ? 'ชื่อหรือเบอร์โทรไม่ตรงกับรายการที่กำลังโอนเงินอยู่ กรุณาตรวจสอบอีกครั้ง'
+            : 'Name or phone number does not match this pending booking.';
+          errEl.style.display = 'block';
+        }
+        return;
+      }
+
+      closeResumeModal();
+      saveActiveHoldSession(session);
+      applyRestoredHoldSession(session);
+    } catch (err) {
+      console.error("Error resuming hold session:", err);
+      if (errEl) {
+        errEl.textContent = state.language === 'th' ? 'เกิดข้อผิดพลาดในการตรวจสอบ กรุณาลองใหม่' : 'Verification error. Please try again.';
+        errEl.style.display = 'block';
+      }
+    } finally {
+      btnConfirm.disabled = false;
+    }
+  };
 }
 
 // renderTimeSlotsUI: แสดง time slots จากข้อมูล state.bookings ปัจจุบัน
@@ -2066,9 +2280,13 @@ function renderTimeSlotsUI() {
     const slotItem = document.createElement('div');
     
     if (isPendingHold && !isMyHold) {
-      // Held by another customer -> Anonymous "⏳ กำลังโอนเงิน"
+      // Held by another customer (or same customer after closing browser) -> Clickable to resume if owner
       slotItem.className = 'slot-item pending-hold';
-      slotItem.innerHTML = `<span class="slot-time">${slot}</span><span class="slot-booker" style="font-size: 0.7rem; opacity: 0.9; display: block; margin-top: 2px;">⏳ กำลังโอนเงิน</span>`;
+      slotItem.style.cursor = 'pointer';
+      slotItem.innerHTML = `<span class="slot-time">${slot}</span><span class="slot-booker" style="font-size: 0.7rem; opacity: 0.95; display: block; margin-top: 2px;">⏳ กำลังโอนเงิน</span><span style="font-size: 0.62rem; color: #fbbf24; display: block; margin-top: 1px;">แตะเพื่อแนบสลิปต่อ</span>`;
+      slotItem.addEventListener('click', () => {
+        openResumeHoldModal(dateStr, slot, bookedEntry);
+      });
     } else if (isBooked || isPastSlot) {
       slotItem.className = 'slot-item booked';
       if (isBooked) {
@@ -2545,8 +2763,9 @@ function openInvoiceSlipModal(session) {
 
   document.getElementById('invoiceSlipModal').style.display = 'flex';
 
-  // Persist active hold session to localStorage so returning from a banking app restores this modal cleanly
+  // Persist active hold session to localStorage AND Supabase pending_hold row so returning after closing browser restores cleanly
   if (state.currentHoldId && state.holdExpiresAt) {
+    const notesToSave = state.pendingUserNote || session.customerNotes || '';
     saveActiveHoldSession({
       holdId: state.currentHoldId,
       holdExpiresAt: state.holdExpiresAt,
@@ -2557,9 +2776,30 @@ function openInvoiceSlipModal(session) {
       email: email,
       lineIdInput: lineIdInput,
       isCoachRequired: sessionCoachRequired,
-      customerNotes: state.pendingUserNote || session.customerNotes || '',
+      customerNotes: notesToSave,
       invoiceNumber: invoiceNumber
     });
+
+    if (supabaseClient && !session.fromRestore && name) {
+      supabaseClient
+        .from('bookings')
+        .update({
+          customer_name: name,
+          phone: phone || '0800000000',
+          email: email || 'hold@grandslam.com',
+          line_id_input: lineIdInput || '',
+          line_user_id: state.liffProfile ? state.liffProfile.userId : '',
+          require_coach: sessionCoachRequired,
+          customer_notes: notesToSave,
+          admin_notes: `[pending_hold:${state.holdExpiresAt}:${state.currentHoldId}:${invoiceNumber}]`
+        })
+        .eq('booking_date', dateStr)
+        .eq('status', 'pending_hold')
+        .like('admin_notes', `%${state.currentHoldId}%`)
+        .then(({ error }) => {
+          if (error) console.warn("Failed to sync hold metadata to Supabase:", error);
+        });
+    }
   }
 
   if (state.holdExpiresAt) {
@@ -5236,6 +5476,9 @@ async function initLiff() {
           if (pic && profile.pictureUrl) pic.src = profile.pictureUrl;
           const name = document.getElementById('liffProfileName');
           if (name) name.textContent = profile.displayName;
+        }
+        if (profile && profile.userId && !state.currentHoldId) {
+          restoreActiveHoldByLiffUserId(profile.userId);
         }
       } else {
         if (liffProfileBox) liffProfileBox.style.display = 'none';

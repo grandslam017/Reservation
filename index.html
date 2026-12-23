@@ -446,6 +446,32 @@
         </div>
       </div>
     </div>
+    <!-- Resume Pending Hold Modal (For users who closed browser during payment) -->
+    <div id="resumeHoldModal" class="modal-overlay">
+      <div class="modal-content" style="max-width: 400px;">
+        <div class="modal-header">
+          <div class="modal-title"><i class="fa-solid fa-hourglass-half" style="color: #fbbf24;"></i> กลับเข้าสู่หน้าแนบสลิปต่อ</div>
+          <button id="btnResumeHoldClose" class="modal-close"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+        <div class="modal-body" style="padding: 1rem 1.25rem;">
+          <div style="background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.4); border-radius: 10px; padding: 0.7rem 0.85rem; margin-bottom: 0.85rem; font-size: 0.84rem; color: var(--text-primary); line-height: 1.45;">
+            <div>ช่วงเวลานี้ (<strong id="resumeHoldSlotText" style="color: #fbbf24;">-</strong>) กำลังอยู่ระหว่างรอชำระเงิน</div>
+            <div style="font-size: 0.78rem; color: var(--text-secondary); margin-top: 0.25rem;">หากคุณเป็นคนกดจองไว้แล้วปิดเบราว์เซอร์ไป กรุณากรอกชื่อหรือเบอร์โทรที่ใช้จองเพื่อแนบสลิปต่อ</div>
+          </div>
+          <div class="form-group" style="margin-bottom: 0.5rem;">
+            <label for="resumeHoldVerifyInput" class="form-label" style="font-size: 0.85rem;">ชื่อลูกค้า หรือ เบอร์โทรศัพท์ที่ใช้จอง</label>
+            <input type="text" id="resumeHoldVerifyInput" class="form-control" placeholder="ระบุเบอร์โทร หรือ ชื่อที่ใช้จอง..." autocomplete="off">
+          </div>
+          <div id="resumeHoldErrorText" style="display: none; color: #f87171; font-size: 0.8rem; margin-top: 0.35rem;"></div>
+        </div>
+        <div class="modal-footer" style="justify-content: flex-end; gap: 0.5rem;">
+          <button id="btnResumeHoldCancel" class="btn-secondary" style="padding: 0.5rem 1rem;">ยกเลิก</button>
+          <button id="btnResumeHoldConfirm" class="btn-primary" style="width: auto; padding: 0.5rem 1.2rem;">
+            <i class="fa-solid fa-arrow-right-to-bracket"></i> กลับไปหน้าแนบสลิป
+          </button>
+        </div>
+      </div>
+    </div>
     <!-- Reschedule Booking Modal (Admin Only) -->
     <div id="rescheduleModal" class="modal-overlay">
       <div class="modal-content" style="max-width: 1100px; width: 95%;">
@@ -1319,7 +1345,7 @@
 
   <!-- Charts & Core Scripts -->
   <script src="charts.js?v=7"></script>
-  <script src="app.js?v=133"></script>
+  <script src="app.js?v=134"></script>
 </body>
 </html>
 
