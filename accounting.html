@@ -1765,8 +1765,7 @@
       transactions: [],
       config: {
         supabaseUrl: localConfig.supabaseUrl || 'https://eqwmodrhorcbwsshbepg.supabase.co',
-        supabaseKey: localConfig.supabaseKey || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImVxd21vZHJob3JjYndzc2hiZXBnIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODIyODUzOTQsImV4cCI6MjA5Nzg2MTM5NH0.KuvE9-4x9hHpp7D-uEyXriSC24Knzb9E9ls4K884pDY',
-        adminPassword: localConfig.adminPassword || ''
+        supabaseKey: localConfig.supabaseKey || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImVxd21vZHJob3JjYndzc2hiZXBnIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODIyODUzOTQsImV4cCI6MjA5Nzg2MTM5NH0.KuvE9-4x9hHpp7D-uEyXriSC24Knzb9E9ls4K884pDY'
       },
       accounting: {
         depreciationRate: 5,
@@ -1808,7 +1807,12 @@
     let monthlyChartInstance = null;
     let expenseChartInstance = null;
 
-    window.addEventListener('DOMContentLoaded', () => {
+    let accLoginAttempts = 0;
+    const ACC_MAX_LOGIN_ATTEMPTS = 5;
+    const ACC_LOCKOUT_MS = 60000;
+    let accLoginLockedUntil = 0;
+
+    window.addEventListener('DOMContentLoaded', async () => {
       // Set default transaction date to today
       const todayIso = new Date().toISOString().split('T')[0];
       const txDateInput = document.getElementById('txDate');
@@ -1821,10 +1825,22 @@
         supabaseClient = supabase.createClient(state.config.supabaseUrl, state.config.supabaseKey);
       }
 
-      const cachedLoggedIn = sessionStorage.getItem('accounting_logged_in') === 'true';
-      if (cachedLoggedIn && supabaseClient) {
+      let hasValidAdminSession = false;
+      if (supabaseClient) {
+        try {
+          const { data: { session }, error } = await supabaseClient.auth.getSession();
+          if (!error && session && session.user && session.user.email === 'admin@grandslam.com') {
+            hasValidAdminSession = true;
+          }
+        } catch (err) {
+          console.warn("Accounting session check failed:", err);
+        }
+      }
+
+      if (hasValidAdminSession) {
         initAccountingPortal();
       } else {
+        sessionStorage.removeItem('accounting_logged_in');
         document.getElementById('accounting-login-gate').style.display = 'flex';
         document.getElementById('accounting-portal').style.display = 'none';
       }
@@ -1832,35 +1848,47 @@
 
     async function handleAccLogin(e) {
       e.preventDefault();
-      const enteredPassword = document.getElementById('accPassword').value;
-      let loginSuccessful = false;
-
-      // 1. Try Supabase Auth first
-      if (supabaseClient) {
-        try {
-          const { data, error } = await supabaseClient.auth.signInWithPassword({
-            email: 'admin@grandslam.com',
-            password: enteredPassword
-          });
-          if (!error) {
-            loginSuccessful = true;
-          }
-        } catch (err) {
-          console.error("Supabase authentication failed:", err);
-        }
+      if (Date.now() < accLoginLockedUntil) {
+        const remaining = Math.ceil((accLoginLockedUntil - Date.now()) / 1000);
+        alert(`ระบบล็อคชั่วคราว กรุณารอ ${remaining} วินาทีแล้วลองใหม่`);
+        return;
       }
 
-      // 2. Fallback static validation
-      const staticPassword = state.config.adminPassword;
-      if (staticPassword && enteredPassword === staticPassword) {
-        loginSuccessful = true;
+      const passwordEl = document.getElementById('accPassword');
+      const enteredPassword = passwordEl ? passwordEl.value : '';
+      let loginSuccessful = false;
+
+      if (!supabaseClient) {
+        alert('ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้ กรุณาตรวจสอบการเชื่อมต่ออินเทอร์เน็ตแล้วลองใหม่');
+        return;
+      }
+
+      try {
+        const { data, error } = await supabaseClient.auth.signInWithPassword({
+          email: 'admin@grandslam.com',
+          password: enteredPassword
+        });
+        if (!error && data && data.session && data.user && data.user.email === 'admin@grandslam.com') {
+          loginSuccessful = true;
+        }
+      } catch (err) {
+        console.error("Supabase authentication failed:", err);
       }
 
       if (loginSuccessful) {
+        accLoginAttempts = 0;
+        if (passwordEl) passwordEl.value = '';
         sessionStorage.setItem('accounting_logged_in', 'true');
         initAccountingPortal();
       } else {
-        alert('รหัสผ่านไม่ถูกต้อง! กรุณาลองใหม่อีกครั้ง');
+        accLoginAttempts++;
+        if (accLoginAttempts >= ACC_MAX_LOGIN_ATTEMPTS) {
+          accLoginLockedUntil = Date.now() + ACC_LOCKOUT_MS;
+          accLoginAttempts = 0;
+          alert('พยายามเข้าสู่ระบบผิดพลาดหลายครั้งเกินไป ระบบล็อคชั่วคราว 1 นาที');
+        } else {
+          alert(`รหัสผ่านไม่ถูกต้อง! (${accLoginAttempts}/${ACC_MAX_LOGIN_ATTEMPTS}) กรุณาลองใหม่อีกครั้ง`);
+        }
       }
     }
 
@@ -4028,19 +4056,20 @@
         if (!taxBadges) taxBadges = `<span style="color: #64748b; font-size: 0.8rem;">-</span>`;
 
         let slipIcon = '';
-        if (tx.slip_url || tx.slipUrl) {
-          slipIcon = `<a href="${tx.slip_url || tx.slipUrl}" target="_blank" style="color: var(--accent-color); margin-left: 0.4rem;" title="ดูสลิปโอนเงิน"><i class="fa-solid fa-file-invoice"></i></a>`;
+        const rawSlip = tx.slip_url || tx.slipUrl;
+        if (rawSlip && /^https?:\/\//i.test(String(rawSlip).trim())) {
+          slipIcon = `<a href="${escapeHtml(String(rawSlip).trim())}" target="_blank" rel="noopener noreferrer" style="color: var(--accent-color); margin-left: 0.4rem;" title="ดูสลิปโอนเงิน"><i class="fa-solid fa-file-invoice"></i></a>`;
         }
 
-        const deleteBtn = `<button class="btn-secondary" style="padding: 0.25rem 0.5rem; font-size: 0.8rem; background: rgba(239,68,68,0.1); color: #ef4444; border: 1px solid rgba(239,68,68,0.2);" onclick="deleteTransaction('${tx.id}')"><i class="fa-solid fa-trash"></i></button>`;
+        const deleteBtn = `<button class="btn-secondary" style="padding: 0.25rem 0.5rem; font-size: 0.8rem; background: rgba(239,68,68,0.1); color: #ef4444; border: 1px solid rgba(239,68,68,0.2);" onclick="deleteTransaction('${escapeHtml(tx.id)}')"><i class="fa-solid fa-trash"></i></button>`;
 
         tr.innerHTML = `
-          <td>${formattedDate}</td>
-          <td><span class="badge-code">${acc.code}</span></td>
-          <td>${typeBadge} <span style="font-weight: 500; margin-left: 0.25rem;">${acc.name.split('(')[0]}</span></td>
+          <td>${escapeHtml(formattedDate)}</td>
+          <td><span class="badge-code">${escapeHtml(acc.code)}</span></td>
+          <td>${typeBadge} <span style="font-weight: 500; margin-left: 0.25rem;">${escapeHtml(acc.name.split('(')[0])}</span></td>
           <td style="text-align: right; font-weight: 600; color: ${acc.type === 'income' ? '#10b981' : (acc.type === 'expense' ? '#ef4444' : '#fff')};">${formatCurrency(parseFloat(tx.amount))}</td>
           <td>${taxBadges}</td>
-          <td>${tx.description || '-'} ${slipIcon}</td>
+          <td>${escapeHtml(tx.description || '-')} ${slipIcon}</td>
           <td class="no-print" style="text-align: center;">${deleteBtn}</td>
         `;
 

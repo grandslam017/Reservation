@@ -36,7 +36,7 @@ const translations = {
     btnConfirm: "ยืนยัน",
     adminLoginTitle: "ผู้ดูแลระบบเข้าสู่ระบบ",
     labelPassword: "รหัสผ่านผู้ดูแลระบบ",
-    placeholderPassword: "ป้อนรหัสผ่าน (เริ่มต้น admin123)",
+    placeholderPassword: "ป้อนรหัสผ่านผู้ดูแลระบบ",
     btnLogin: "เข้าสู่ระบบ",
     adminDashboardTitle: "แผงควบคุมผู้ดูแลระบบ (Dashboard)",
     statTotalRevenue: "รายได้รวมทั้งหมด",
@@ -157,7 +157,7 @@ const translations = {
     btnConfirm: "Confirm",
     adminLoginTitle: "Admin Authentication",
     labelPassword: "Admin Password",
-    placeholderPassword: "Enter password (default: admin123)",
+    placeholderPassword: "Enter admin password",
     btnLogin: "Login",
     adminDashboardTitle: "Admin Dashboard",
     statTotalRevenue: "Total Revenue",
@@ -365,7 +365,16 @@ async function sendGasRequest(payload) {
     payload.timestamp = timestamp;
     payload.nonce = nonce;
     payload.clientFingerprint = getClientFingerprint();
-    
+
+    if (supabaseClient && !payload.adminToken) {
+      try {
+        const { data: { session } } = await supabaseClient.auth.getSession();
+        if (session && session.access_token && session.user && session.user.email === 'admin@grandslam.com') {
+          payload.adminToken = session.access_token;
+        }
+      } catch (authErr) {}
+    }
+
     // Sort properties to ensure deterministic JSON representation
     const sortedPayload = sortObjectKeys(payload);
     const unsignedRaw = JSON.stringify(sortedPayload);
@@ -3102,9 +3111,9 @@ function openInvoiceSlipModal(session) {
           );
           await Promise.race([
             sendBookingConfirmationNotifications({
-              bookingKey: invoiceNumber,
+              bookingKey: `${invoiceNumber}_${Date.now()}`,
               name: name,
-              phone: phone,
+              phone: phone || '-',
               email: email,
               date: dateStr,
               slots: currentSlotsBooked,
@@ -3268,7 +3277,7 @@ async function fetchAdminLogsFromGas() {
         </tr>
       `).join('');
     } else {
-      container.innerHTML = `<tr><td colspan="5" style="text-align: center; color: #ef4444; padding: 2rem;">โหลดประวัติการทำงานล้มเหลว: ${response ? response.message : 'Unknown response'}</td></tr>`;
+      container.innerHTML = `<tr><td colspan="5" style="text-align: center; color: #ef4444; padding: 2rem;">โหลดประวัติการทำงานล้มเหลว: ${escapeHTML(response ? response.message : 'Unknown response')}</td></tr>`;
     }
   } catch (err) {
     console.error("Failed to fetch admin logs:", err);
@@ -4220,21 +4229,21 @@ function renderBookingsTable() {
     }
 
     row.innerHTML = `
-      <td style="font-weight: 500;">${formattedDate}</td>
-      <td class="text-accent" style="font-weight: 600; white-space: nowrap;">${booking.slot}</td>
+      <td style="font-weight: 500;">${escapeHTML(formattedDate)}</td>
+      <td class="text-accent" style="font-weight: 600; white-space: nowrap;">${escapeHTML(booking.slot)}</td>
       <td>
         <div style="font-weight: 600; color: var(--text-primary); display: flex; align-items: center; gap: 0.35rem;">
-          <span>${booking.name}</span>
+          <span>${escapeHTML(booking.name)}</span>
           <button class="btn-edit-cust-info" style="background: none; border: none; color: var(--text-secondary); cursor: pointer; padding: 2px 4px; font-size: 0.85rem; display: inline-flex; align-items: center; transition: color 0.2s;" title="${state.language === 'th' ? 'แก้ไขข้อมูลลูกค้า' : 'Edit Customer Info'}">
             <i class="fa-regular fa-pen-to-square"></i>
           </button>
         </div>
-        <div style="font-size: 0.75rem; color: var(--text-secondary);">${booking.email || ''}</div>
+        <div style="font-size: 0.75rem; color: var(--text-secondary);">${escapeHTML(booking.email || '')}</div>
       </td>
-      <td>${booking.phone}</td>
+      <td>${escapeHTML(booking.phone || '-')}</td>
       <td>
         <span class="${coachBadgeClass} clickable-coach-badge" 
-              data-booking-id="${booking.id}" 
+              data-booking-id="${escapeHTML(booking.id)}" 
               style="cursor: pointer; user-select: none; transition: opacity 0.2s;" 
               title="${state.language === 'th' ? 'คลิกเพื่อเปลี่ยนสถานะโค้ช' : 'Click to toggle coach status'}">
           ${coachBadgeText}
@@ -4243,23 +4252,23 @@ function renderBookingsTable() {
       <td style="font-weight: 600; white-space: nowrap;">
         <div style="display: flex; align-items: center; gap: 0.35rem;">
           <span>${(parseFloat(booking.fee) || 0).toLocaleString()} ฿</span>
-          <button class="btn-edit-fee" data-booking-id="${booking.id}" style="background: none; border: none; color: var(--accent-color); cursor: pointer; padding: 2px 4px; font-size: 0.85rem; display: inline-flex; align-items: center; transition: transform 0.2s;" title="${state.language === 'th' ? 'แก้ไขราคาค่าบริการ (Edit Fee)' : 'Edit Booking Fee'}">
+          <button class="btn-edit-fee" data-booking-id="${escapeHTML(booking.id)}" style="background: none; border: none; color: var(--accent-color); cursor: pointer; padding: 2px 4px; font-size: 0.85rem; display: inline-flex; align-items: center; transition: transform 0.2s;" title="${state.language === 'th' ? 'แก้ไขราคาค่าบริการ (Edit Fee)' : 'Edit Booking Fee'}">
             <i class="fa-solid fa-pen-to-square"></i>
           </button>
         </div>
       </td>
       <td>
         <input type="text" class="form-control customer-booking-note text-accent" 
-               data-booking-id="${booking.id}" 
-               value="${booking.customerNotes || ''}" 
+               data-booking-id="${escapeHTML(booking.id)}" 
+               value="${escapeHTML(booking.customerNotes || '')}" 
                style="width: 115px; font-size: 0.82rem; padding: 0.25rem 0.45rem; background: rgba(0,0,0,0.1); border: 1px dashed var(--panel-border); border-radius: 4px; color: var(--accent-color);" 
                placeholder="ไม่มีโน้ต"
-               title="${booking.customerNotes || 'ไม่มีโน้ตจากลูกค้า'}">
+               title="${escapeHTML(booking.customerNotes || 'ไม่มีโน้ตจากลูกค้า')}">
       </td>
       <td>
         <input type="text" class="form-control admin-booking-note" 
-               data-booking-id="${booking.id}" 
-               value="${booking.adminNotes || ''}" 
+               data-booking-id="${escapeHTML(booking.id)}" 
+               value="${escapeHTML(booking.adminNotes || '')}" 
                style="width: 115px; font-size: 0.82rem; padding: 0.25rem 0.45rem; background: rgba(0,0,0,0.1); border: 1px dashed var(--panel-border); border-radius: 4px; color: var(--text-primary);" 
                placeholder="จดโน้ต...">
       </td>
@@ -4372,9 +4381,18 @@ function renderBookingsTable() {
 function formatDescriptionWithLinks(desc) {
   if (!desc) return '';
   const urlRegex = /(https?:\/\/[^\s\)]+)/g;
-  return desc.replace(urlRegex, (url) => {
-    return `<a href="${url}" target="_blank" style="color: #a3e635; text-decoration: underline; font-weight: 600;"><i class="fa-solid fa-file-arrow-up"></i> ${state.language === 'th' ? 'ดูหลักฐาน' : 'View Slip'}</a>`;
-  });
+  const str = String(desc);
+  let out = '';
+  let lastIdx = 0;
+  let match;
+  while ((match = urlRegex.exec(str)) !== null) {
+    out += escapeHTML(str.slice(lastIdx, match.index));
+    const safeUrl = escapeHTML(match[1]);
+    out += `<a href="${safeUrl}" target="_blank" rel="noopener noreferrer" style="color: #a3e635; text-decoration: underline; font-weight: 600;"><i class="fa-solid fa-file-arrow-up"></i> ${state.language === 'th' ? 'ดูหลักฐาน' : 'View Slip'}</a>`;
+    lastIdx = urlRegex.lastIndex;
+  }
+  out += escapeHTML(str.slice(lastIdx));
+  return out;
 }
 
 let currentFilteredLedgerTxs = [];
@@ -4970,9 +4988,7 @@ async function checkMissingGoogleSync() {
   if (btnCheck) btnCheck.disabled = true;
 
   try {
-    const sep = state.config.gasUrl.includes('?') ? '&' : '?';
-    const gasRes = await fetch(`${state.config.gasUrl}${sep}action=getExistingBookings&t=${Date.now()}`);
-    const gasJson = await gasRes.json();
+    const gasJson = await sendGasRequest({ action: "getExistingBookings" });
 
     if (!gasJson || gasJson.status !== 'success' || !Array.isArray(gasJson.bookings)) {
       throw new Error((gasJson && gasJson.message) ? gasJson.message : 'ไม่สามารถอ่านรายการจาก Google Sheets ได้');
@@ -5918,14 +5934,14 @@ async function performBookingSearch(query, isSilent = false) {
     const coachBadgeClass = booking.requireCoach ? 'badge coach' : 'badge no-coach';
 
     row.innerHTML = `
-      <td style="font-weight: 500;">${formattedDate}</td>
-      <td class="text-accent" style="font-weight: 600;">${booking.slot}</td>
-      <td style="font-weight: 600;">${booking.name}</td>
-      <td style="font-family: monospace; font-size: 0.9rem;">${booking.phone || '-'}</td>
+      <td style="font-weight: 500;">${escapeHTML(formattedDate)}</td>
+      <td class="text-accent" style="font-weight: 600;">${escapeHTML(booking.slot)}</td>
+      <td style="font-weight: 600;">${escapeHTML(booking.name)}</td>
+      <td style="font-family: monospace; font-size: 0.9rem;">${escapeHTML(booking.phone || '-')}</td>
       <td><span class="${coachBadgeClass}">${coachBadgeText}</span></td>
       <td style="font-weight: 600;">${booking.fee.toLocaleString()} ฿</td>
-      <td style="font-size: 0.85rem; color: var(--text-secondary);">${booking.adminNotes || '-'}</td>
-      <td style="font-family: monospace; font-size: 0.85rem; color: #00e676;">${booking.receiptNo || '-'}</td>
+      <td style="font-size: 0.85rem; color: var(--text-secondary);">${escapeHTML(booking.adminNotes || '-')}</td>
+      <td style="font-family: monospace; font-size: 0.85rem; color: #00e676;">${escapeHTML(booking.receiptNo || '-')}</td>
     `;
     tbody.appendChild(row);
   });

@@ -77,6 +77,32 @@ function checkAndSaveNonce(nonce) {
 }
 
 // ==========================================
+// ADMIN JWT VERIFICATION (Supabase Auth)
+// ==========================================
+function verifyAdminJwt(token) {
+  if (!token || typeof token !== "string") return false;
+  const cleanToken = token.trim();
+  if (!cleanToken) return false;
+  const supabaseUrl = getCleanScriptProperty("SUPABASE_URL") || "https://eqwmodrhorcbwsshbepg.supabase.co";
+  const supabaseAnonKey = getCleanScriptProperty("SUPABASE_ANON_KEY") || "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImVxd21vZHJob3JjYndzc2hiZXBnIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODIyODUzOTQsImV4cCI6MjA5Nzg2MTM5NH0.KuvE9-4x9hHpp7D-uEyXriSC24Knzb9E9ls4K884pDY";
+  try {
+    const res = UrlFetchApp.fetch(supabaseUrl + "/auth/v1/user", {
+      method: "get",
+      headers: {
+        "apikey": supabaseAnonKey,
+        "Authorization": "Bearer " + cleanToken
+      },
+      muteHttpExceptions: true
+    });
+    if (res.getResponseCode() !== 200) return false;
+    const user = JSON.parse(res.getContentText() || "{}");
+    return String(user.email || "").toLowerCase() === "admin@grandslam.com";
+  } catch (e) {
+    return false;
+  }
+}
+
+// ==========================================
 // CORE WEB APP GATEWAY (doPost / doGet)
 // ==========================================
 function doPost(e) {
@@ -99,14 +125,33 @@ function doPost(e) {
 
     const action = data.action || (e.parameter && e.parameter.action) || "sendConfirmation";
 
-    // 1. Input Validation
+    // 1. Require authenticated Admin JWT for all administrative/destructive GAS actions
+    const adminActions = [
+      "cancelBooking",
+      "updateNotes",
+      "backup",
+      "logAdminAction",
+      "getAdminLogs",
+      "getExistingBookings",
+      "syncTransaction",
+      "deleteTransaction"
+    ];
+    if (adminActions.indexOf(action) !== -1) {
+      if (!verifyAdminJwt(data.adminToken)) {
+        logError("Unauthorized GAS Admin Action", "doPost:" + action, "Missing or invalid admin JWT", "WARNING");
+        return ContentService.createTextOutput(JSON.stringify({ status: "error", message: "Unauthorized: Admin login required." }))
+          .setMimeType(ContentService.MimeType.JSON);
+      }
+    }
+
+    // 2. Input Validation
     const valError = validateInput(data);
     if (valError) {
       return ContentService.createTextOutput(JSON.stringify({ status: "error", message: "Validation failed: " + valError }))
         .setMimeType(ContentService.MimeType.JSON);
     }
 
-    // 2. Dispatch Actions
+    // 3. Dispatch Actions
     if (action === "sendConfirmation") {
       return handleSendConfirmation(data);
     } else if (action === "cancelBooking") {
@@ -119,8 +164,15 @@ function doPost(e) {
       return handleLogAdminAction(data);
     } else if (action === "getAdminLogs") {
       return handleGetAdminLogs(data);
+    } else if (action === "getExistingBookings") {
+      return handleGetExistingBookings();
+    } else if (action === "syncTransaction") {
+      return handleSyncTransaction(data);
+    } else if (action === "deleteTransaction") {
+      return handleDeleteTransaction(data);
     } else {
-      return handleBackup(data);
+      return ContentService.createTextOutput(JSON.stringify({ status: "error", message: "Unknown action: " + action }))
+        .setMimeType(ContentService.MimeType.JSON);
     }
   } catch (error) {
     logError("Runtime doPost Error", "doPost", error.toString(), "CRITICAL");
@@ -133,6 +185,11 @@ function doGet(e) {
   try {
     const action = e.parameter ? e.parameter.action : "";
     if (action === "getExistingBookings") {
+      const token = (e.parameter && e.parameter.adminToken) ? e.parameter.adminToken : "";
+      if (!verifyAdminJwt(token)) {
+        return ContentService.createTextOutput(JSON.stringify({ status: "error", message: "Unauthorized" }))
+          .setMimeType(ContentService.MimeType.JSON);
+      }
       return handleGetExistingBookings();
     }
     if (action === "testSlipAi") {
@@ -174,7 +231,7 @@ function validateInput(data) {
 
   if (data.action === "sendConfirmation") {
     if (!data.name || String(data.name).trim().length === 0) return "Name is required.";
-    if (!data.phone || String(data.phone).trim().length === 0) return "Phone number is required.";
+    if (data.phone === undefined || data.phone === null) data.phone = "-";
     
     const slots = data.slots || data.timeSlots;
     if (!slots || !Array.isArray(slots) || slots.length === 0) return "At least one time slot is required.";
@@ -209,7 +266,7 @@ function isValidTimeSlot(slotStr) {
 // ==========================================
 function handleSendConfirmation(data) {
   const name = String(data.name || "").trim();
-  const phone = String(data.phone || "").trim();
+  const phone = String(data.phone || "-").trim() || "-";
   const email = String(data.email || "").trim();
   const dateStr = String(data.date || "").trim();
   const rawSlots = data.slots || data.timeSlots || [];
