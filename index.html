@@ -1137,9 +1137,33 @@
         <!-- Bookings table log manager -->
         <div class="glass-panel">
           <div class="panel-header" style="flex-direction: column; align-items: flex-start; gap: 0.5rem;">
-            <div class="panel-title">
-              <i class="fa-solid fa-table-tennis-paddle-ball"></i>
-              <span data-translate="bookingMgrTitle">ตารางสรุปการจองสนามเทนนิสทั้งหมด</span>
+            <div style="width: 100%; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem;">
+              <div class="panel-title">
+                <i class="fa-solid fa-table-tennis-paddle-ball"></i>
+                <span data-translate="bookingMgrTitle">ตารางสรุปการจองสนามเทนนิสทั้งหมด</span>
+              </div>
+              <button id="btnCheckMissingGoogleSync" class="btn-secondary" style="padding: 0.42rem 0.85rem; font-size: 0.82rem; border-radius: 8px; border: 1px solid rgba(250, 204, 21, 0.4); background: rgba(250, 204, 21, 0.12); color: #facc15; cursor: pointer; display: inline-flex; align-items: center; gap: 0.4rem; font-weight: 600;">
+                <i class="fa-solid fa-arrows-rotate"></i> เช็กรายการตกหล่นจาก Google
+              </button>
+            </div>
+            <!-- Missing Google Sync Panel (Hidden by default) -->
+            <div id="missingGoogleSyncPanel" style="display: none; width: 100%; background: rgba(15, 23, 42, 0.75); border: 1px solid rgba(250, 204, 21, 0.35); border-radius: 10px; padding: 0.9rem 1rem; margin-top: 0.35rem;">
+              <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.65rem; margin-bottom: 0.65rem;">
+                <div>
+                  <div id="missingGoogleSyncTitle" style="font-weight: 700; font-size: 0.92rem; color: #facc15;">กำลังตรวจสอบข้อมูลเทียบกับ Google Sheets...</div>
+                  <div id="missingGoogleSyncSubtitle" style="font-size: 0.78rem; color: var(--text-secondary); margin-top: 0.15rem;"></div>
+                </div>
+                <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem;">
+                  <label style="display: inline-flex; align-items: center; gap: 0.35rem; font-size: 0.78rem; color: var(--text-secondary); cursor: pointer;">
+                    <input type="checkbox" id="chkIncludePastMissingGoogle" style="cursor: pointer;"> รวมย้อนหลังเกิน 7 วัน
+                  </label>
+                  <button id="btnSyncAllMissingGoogle" class="btn-primary" style="display: none; width: auto; padding: 0.38rem 0.85rem; font-size: 0.8rem;">
+                    <i class="fa-solid fa-cloud-arrow-up"></i> ซิงก์ทั้งหมด + แจ้ง LINE
+                  </button>
+                  <button id="btnCloseMissingGooglePanel" class="btn-secondary" style="padding: 0.35rem 0.7rem; font-size: 0.78rem; border-radius: 6px; cursor: pointer;">ปิด</button>
+                </div>
+              </div>
+              <div id="missingGoogleSyncList" style="display: flex; flex-direction: column; gap: 0.45rem; max-height: 260px; overflow-y: auto;"></div>
             </div>
             <!-- Dynamic Search & Filters for Admin bookings list -->
             <div style="width: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; margin-top: 0.5rem;">
@@ -1345,7 +1369,7 @@
 
   <!-- Charts & Core Scripts -->
   <script src="charts.js?v=7"></script>
-  <script src="app.js?v=136"></script>
+  <script src="app.js?v=138"></script>
 </body>
 </html>
 

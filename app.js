@@ -3091,6 +3091,36 @@ function openInvoiceSlipModal(session) {
         }
         showToast(errorMsg, 'error');
       } else {
+        // Trigger notifications & Google Sheets/Calendar sync via GAS (ONLY AFTER SUPABASE SUCCEEDS!)
+        // Wait up to 12s for GAS to receive and process the request so customers don't close the browser prematurely.
+        if (state.config.gasUrl) {
+          showToast(
+            state.language === 'th'
+              ? 'บันทึกคิวสำเร็จ! กำลังส่งข้อมูลเข้า Google และแจ้งเตือนแอดมิน...'
+              : 'Booking saved! Syncing to Google and notifying admin...',
+            'info'
+          );
+          await Promise.race([
+            sendBookingConfirmationNotifications({
+              bookingKey: invoiceNumber,
+              name: name,
+              phone: phone,
+              email: email,
+              date: dateStr,
+              slots: currentSlotsBooked,
+              invoiceNo: invoiceNumber,
+              receiptNo: receiptNumber || ('R.' + invoiceNumber.replace('INV.', '')),
+              lineIdInput: lineIdInput,
+              lineUserId: state.liffProfile ? state.liffProfile.userId : '',
+              requireCoach: isCoachRequired,
+              customerNotes: customerNotesForNotif,
+              slipUrl: slipUrl,
+              court: "Main Court"
+            }),
+            new Promise(resolve => setTimeout(resolve, 12000))
+          ]);
+        }
+
         // Supabase recorded 100% successfully!
         showToast(translations[state.language].toastBookingSuccess, 'success');
 
@@ -3113,26 +3143,6 @@ function openInvoiceSlipModal(session) {
           }));
         } catch (e) {
           console.error("Failed to save booking profile to localStorage:", e);
-        }
-
-        // Trigger notifications & Google Sheets/Calendar sync via GAS (ONLY AFTER SUPABASE SUCCEEDS!)
-        if (state.config.gasUrl) {
-          sendBookingConfirmationNotifications({
-            bookingKey: invoiceNumber,
-            name: name,
-            phone: phone,
-            email: email,
-            date: dateStr,
-            slots: currentSlotsBooked,
-            invoiceNo: invoiceNumber,
-            receiptNo: receiptNumber || ('R.' + invoiceNumber.replace('INV.', '')),
-            lineIdInput: lineIdInput,
-            lineUserId: state.liffProfile ? state.liffProfile.userId : '',
-            requireCoach: isCoachRequired,
-            customerNotes: customerNotesForNotif,
-            slipUrl: slipUrl,
-            court: "Main Court"
-          });
         }
       }
 
@@ -3169,49 +3179,46 @@ async function sendBookingConfirmationNotifications(info) {
       action: "sendConfirmation",
       ...info
     };
-    sendGasRequest(payload)
-      .then(async res => {
-        if (!res) {
-          console.error("GAS returned null/empty response.");
-          showToast(state.language === 'th' ? "การซิงก์ Google ไม่ตอบกลับ" : "Google sync did not respond", 'error');
-          return;
-        }
-        if (res.status === "error") {
-          console.error("GAS returned error:", res.message || res);
-          showToast((state.language === 'th' ? "การส่งข้อมูล Google ล้มเหลว: " : "Google sync error: ") + (res.message || "Unknown error"), 'error');
-          return;
-        }
-        if (res.status === "warning" && res.warnings) {
-          console.warn("GAS notification warnings:", res.warnings);
-        }
-        if ((res.status === "success" || res.status === "warning") && res.calendarEventIds && res.uuids && supabaseClient) {
-          for (let i = 0; i < res.uuids.length; i++) {
-            const bId = res.uuids[i];
-            const cId = res.calendarEventIds[i];
-            if (bId && cId) {
-              const { error } = await supabaseClient
-                .from('bookings')
-                .update({ calendar_event_id: cId })
-                .eq('id', bId);
-              if (error) {
-                console.error("Failed to update calendar_event_id in Supabase for booking", bId, error);
-              } else {
-                const localB = state.bookings.find(b => b.id === bId);
-                if (localB) {
-                  localB.calendarEventId = cId;
-                }
-              }
+    const res = await sendGasRequest(payload);
+    if (!res) {
+      console.error("GAS returned null/empty response.");
+      showToast(state.language === 'th' ? "การซิงก์ Google ไม่ตอบกลับ" : "Google sync did not respond", 'error');
+      return null;
+    }
+    if (res.status === "error") {
+      console.error("GAS returned error:", res.message || res);
+      showToast((state.language === 'th' ? "การส่งข้อมูล Google ล้มเหลว: " : "Google sync error: ") + (res.message || "Unknown error"), 'error');
+      return res;
+    }
+    if (res.status === "warning" && res.warnings) {
+      console.warn("GAS notification warnings:", res.warnings);
+    }
+    if ((res.status === "success" || res.status === "warning") && res.calendarEventIds && res.uuids && supabaseClient) {
+      for (let i = 0; i < res.uuids.length; i++) {
+        const bId = res.uuids[i];
+        const cId = res.calendarEventIds[i];
+        if (bId && cId) {
+          const { error } = await supabaseClient
+            .from('bookings')
+            .update({ calendar_event_id: cId })
+            .eq('id', bId);
+          if (error) {
+            console.error("Failed to update calendar_event_id in Supabase for booking", bId, error);
+          } else {
+            const localB = state.bookings.find(b => b.id === bId);
+            if (localB) {
+              localB.calendarEventId = cId;
             }
           }
-          saveStateToStorage();
         }
-      })
-      .catch(err => {
-        console.error("GAS notification trigger failed:", err);
-        showToast(state.language === 'th' ? "เกิดข้อผิดพลาดในการเชื่อมต่อ Google" : "Google connection failed", 'error');
-      });
-  } catch (e) {
-    console.error("Error triggering booking notifications:", e);
+      }
+      saveStateToStorage();
+    }
+    return res;
+  } catch (err) {
+    console.error("GAS notification trigger failed:", err);
+    showToast(state.language === 'th' ? "เกิดข้อผิดพลาดในการเชื่อมต่อ Google" : "Google connection failed", 'error');
+    return null;
   }
 }
 
@@ -4824,6 +4831,223 @@ async function undoBookingSuspended(bookingId) {
   });
 }
 
+// === Check & Resync Missing Google Sheets / Calendar / LINE Bookings ===
+let cachedMissingGoogleGroups = [];
+
+function normalizeSyncKeyDate(d) {
+  if (!d) return '';
+  const str = String(d).split('T')[0].trim();
+  const parts = str.split('-');
+  if (parts.length === 3) {
+    let y = parseInt(parts[0], 10);
+    if (!isNaN(y) && y > 2400) y -= 543;
+    return `${y}-${parts[1].padStart(2, '0')}-${parts[2].padStart(2, '0')}`;
+  }
+  return str;
+}
+
+function normalizeSyncKeySlot(s) {
+  return String(s || '').replace(/\./g, ':').replace(/\s*-\s*/g, ' - ').trim();
+}
+
+function renderMissingGoogleSyncGroups(groups, includeAllPast) {
+  const titleEl = document.getElementById('missingGoogleSyncTitle');
+  const subtitleEl = document.getElementById('missingGoogleSyncSubtitle');
+  const listEl = document.getElementById('missingGoogleSyncList');
+  const btnSyncAll = document.getElementById('btnSyncAllMissingGoogle');
+  if (!titleEl || !subtitleEl || !listEl || !btnSyncAll) return;
+
+  listEl.innerHTML = '';
+
+  if (groups.length === 0) {
+    titleEl.style.color = '#00e676';
+    titleEl.textContent = '✅ ไม่พบรายการตกหล่นจาก Google Sheets';
+    subtitleEl.textContent = includeAllPast
+      ? 'ตรวจสอบจากรายการจองทั้งหมดในระบบแล้ว ข้อมูลตรงกันเรียบร้อย'
+      : 'ตรวจสอบตั้งแต่วันนี้ (รวมย้อนหลัง 7 วัน) แล้ว ข้อมูลตรงกับ Google Sheets ทั้งหมด (หากต้องการดูย้อนหลังเก่ากว่านี้ ติ๊ก "รวมย้อนหลังเกิน 7 วัน")';
+    btnSyncAll.style.display = 'none';
+    return;
+  }
+
+  const totalSlotsCount = groups.reduce((acc, g) => acc + g.slots.length, 0);
+  titleEl.style.color = '#facc15';
+  titleEl.textContent = `⚠️ พบรายการตกหล่นจาก Google จำนวน ${groups.length} รายการ (${totalSlotsCount} ช่วงเวลา)`;
+  subtitleEl.textContent = 'รายการเหล่านี้ถูกบันทึกในระบบจอง (Supabase) แล้ว แต่ยังไม่มีใน Google Sheets — กดปุ่มซิงก์เพื่อส่งเข้า Sheet, Calendar และแจ้งเตือน LINE แอดมินย้อนหลัง';
+  btnSyncAll.style.display = 'inline-flex';
+
+  groups.forEach((group, idx) => {
+    const item = document.createElement('div');
+    item.style.cssText = 'display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.6rem; padding: 0.6rem 0.75rem; background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.08); border-radius: 8px; font-size: 0.82rem;';
+
+    const dOpt = { day: 'numeric', month: 'short', year: 'numeric' };
+    const formattedDate = parseLocalDate(group.date).toLocaleDateString('th-TH', dOpt);
+    const hasSlipBadge = group.slipUrl
+      ? '<span style="background: rgba(0, 230, 118, 0.14); color: #00e676; padding: 1px 6px; border-radius: 4px; font-size: 0.72rem;">มีสลิป</span>'
+      : '<span style="background: rgba(148, 163, 184, 0.18); color: #94a3b8; padding: 1px 6px; border-radius: 4px; font-size: 0.72rem;">ไม่มีสลิป</span>';
+
+    item.innerHTML = `
+      <div style="display: flex; flex-direction: column; gap: 0.15rem;">
+        <div style="font-weight: 600; color: var(--text-primary);">
+          📅 ${escapeHTML(formattedDate)} &nbsp;|&nbsp; <span style="color: var(--accent-color);">${escapeHTML(group.slots.join(', '))}</span>
+        </div>
+        <div style="font-size: 0.78rem; color: var(--text-secondary);">
+          คุณ <strong>${escapeHTML(group.name || '-')}</strong> (${escapeHTML(group.phone || '-')}) &nbsp;•&nbsp; ${group.totalFee.toLocaleString()} ฿ &nbsp;${hasSlipBadge}
+        </div>
+      </div>
+      <button class="btn-resync-single" data-group-idx="${idx}" style="padding: 0.35rem 0.7rem; font-size: 0.78rem; font-weight: 600; border-radius: 6px; border: 1px solid rgba(163, 230, 53, 0.45); background: rgba(163, 230, 53, 0.15); color: #a3e635; cursor: pointer; white-space: nowrap;">
+        <i class="fa-solid fa-paper-plane"></i> ซิงก์เข้า Google + แจ้ง LINE
+      </button>
+    `;
+
+    const btnSingle = item.querySelector('.btn-resync-single');
+    if (btnSingle) {
+      btnSingle.addEventListener('click', async () => {
+        btnSingle.disabled = true;
+        btnSingle.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> กำลังซิงก์...';
+        const ok = await syncMissingBookingGroupToGoogle(group);
+        if (ok) {
+          cachedMissingGoogleGroups = cachedMissingGoogleGroups.filter(g => g.key !== group.key);
+          renderMissingGoogleSyncGroups(cachedMissingGoogleGroups, includeAllPast);
+        } else {
+          btnSingle.disabled = false;
+          btnSingle.innerHTML = '<i class="fa-solid fa-paper-plane"></i> ซิงก์เข้า Google + แจ้ง LINE';
+        }
+      });
+    }
+
+    listEl.appendChild(item);
+  });
+}
+
+async function syncMissingBookingGroupToGoogle(group) {
+  if (!state.config.gasUrl) return false;
+  const res = await sendBookingConfirmationNotifications({
+    bookingKey: group.invoiceNo || ('RESYNC_' + group.firstId),
+    name: group.name || '-',
+    phone: group.phone || '-',
+    email: group.email || '',
+    date: group.date,
+    slots: group.slots,
+    invoiceNo: group.invoiceNo || '',
+    receiptNo: group.receiptNo || (group.invoiceNo ? ('R.' + String(group.invoiceNo).replace('INV.', '')) : ('R.RESYNC_' + group.date.replace(/-/g, ''))),
+    lineIdInput: group.lineIdInput || '',
+    lineUserId: group.lineUserId || '',
+    requireCoach: !!group.requireCoach,
+    customerNotes: group.customerNotes || '',
+    slipUrl: group.slipUrl || '',
+    court: group.court || 'Main Court'
+  });
+
+  if (res && (res.status === 'success' || res.status === 'warning')) {
+    showToast(`ซิงก์ข้อมูลของ "${group.name}" (${group.slots.join(', ')}) เรียบร้อยแล้ว!`, 'success');
+    return true;
+  }
+  return false;
+}
+
+async function checkMissingGoogleSync() {
+  const panel = document.getElementById('missingGoogleSyncPanel');
+  const titleEl = document.getElementById('missingGoogleSyncTitle');
+  const subtitleEl = document.getElementById('missingGoogleSyncSubtitle');
+  const listEl = document.getElementById('missingGoogleSyncList');
+  const btnSyncAll = document.getElementById('btnSyncAllMissingGoogle');
+  const btnCheck = document.getElementById('btnCheckMissingGoogleSync');
+  const includeAllPast = Boolean(document.getElementById('chkIncludePastMissingGoogle')?.checked);
+
+  if (!panel || !titleEl || !subtitleEl || !listEl || !btnSyncAll) return;
+
+  if (!state.config.gasUrl) {
+    showToast('ไม่พบ Google Apps Script URL ในการตั้งค่า', 'error');
+    return;
+  }
+
+  panel.style.display = 'block';
+  titleEl.style.color = '#facc15';
+  titleEl.textContent = '⏳ กำลังดึงข้อมูลจาก Google Sheets มาตรวจสอบเทียบกับระบบ...';
+  subtitleEl.textContent = 'กรุณารอสักครู่';
+  listEl.innerHTML = '';
+  btnSyncAll.style.display = 'none';
+  if (btnCheck) btnCheck.disabled = true;
+
+  try {
+    const sep = state.config.gasUrl.includes('?') ? '&' : '?';
+    const gasRes = await fetch(`${state.config.gasUrl}${sep}action=getExistingBookings&t=${Date.now()}`);
+    const gasJson = await gasRes.json();
+
+    if (!gasJson || gasJson.status !== 'success' || !Array.isArray(gasJson.bookings)) {
+      throw new Error((gasJson && gasJson.message) ? gasJson.message : 'ไม่สามารถอ่านรายการจาก Google Sheets ได้');
+    }
+
+    const sheetKeySet = new Set();
+    gasJson.bookings.forEach(gb => {
+      const k = `${normalizeSyncKeyDate(gb.date)}|${normalizeSyncKeySlot(gb.slot)}`;
+      sheetKeySet.add(k);
+    });
+
+    const cutoffDate = new Date();
+    cutoffDate.setDate(cutoffDate.getDate() - 7);
+    const cutoffStr = formatDateString(cutoffDate);
+
+    const candidateBookings = state.bookings.filter(b => {
+      if (b.status === 'pending_hold' || b.status === 'cancelled' || isSystemConfigRow(b)) return false;
+      const normDate = normalizeSyncKeyDate(b.date);
+      if (!normDate) return false;
+      if (!includeAllPast && normDate < cutoffStr) return false;
+      const k = `${normDate}|${normalizeSyncKeySlot(b.slot)}`;
+      return !sheetKeySet.has(k);
+    });
+
+    const groupMap = new Map();
+    candidateBookings.forEach(b => {
+      const normDate = normalizeSyncKeyDate(b.date);
+      const groupIdentity = b.invoiceNo || b.receiptNo || `${b.name || ''}_${b.phone || ''}`;
+      const groupKey = `${normDate}|${groupIdentity}`;
+      if (!groupMap.has(groupKey)) {
+        groupMap.set(groupKey, {
+          key: groupKey,
+          firstId: b.id,
+          date: normDate,
+          slots: [],
+          name: b.name || '-',
+          phone: b.phone || '-',
+          email: b.email || '',
+          invoiceNo: b.invoiceNo || '',
+          receiptNo: b.receiptNo || '',
+          lineIdInput: b.lineIdInput || '',
+          lineUserId: b.lineUserId || '',
+          requireCoach: !!b.requireCoach,
+          customerNotes: b.customerNotes || '',
+          slipUrl: b.slipUrl || '',
+          court: b.court || 'Main Court',
+          totalFee: 0
+        });
+      }
+      const g = groupMap.get(groupKey);
+      const cleanSlot = normalizeSyncKeySlot(b.slot);
+      if (cleanSlot && !g.slots.includes(cleanSlot)) {
+        g.slots.push(cleanSlot);
+      }
+      g.totalFee += (parseFloat(b.fee) || 0);
+      if (!g.slipUrl && b.slipUrl) g.slipUrl = b.slipUrl;
+      if (!g.customerNotes && b.customerNotes) g.customerNotes = b.customerNotes;
+    });
+
+    cachedMissingGoogleGroups = Array.from(groupMap.values()).map(g => {
+      g.slots.sort();
+      return g;
+    }).sort((a, b) => a.date.localeCompare(b.date));
+
+    renderMissingGoogleSyncGroups(cachedMissingGoogleGroups, includeAllPast);
+  } catch (err) {
+    console.error("Failed to check missing Google sync:", err);
+    titleEl.style.color = '#f87171';
+    titleEl.textContent = '❌ ตรวจสอบไม่สำเร็จ';
+    subtitleEl.textContent = err.message || String(err);
+  } finally {
+    if (btnCheck) btnCheck.disabled = false;
+  }
+}
+
 // === Reschedule Booking functions ===
 let rescheduleCalendarDate = new Date();
 let rescheduleSelectedDateStr = "";
@@ -5868,6 +6092,42 @@ async function init() {
       if (bookingMonthFilter) bookingMonthFilter.value = '';
       if (bookingYearFilter) bookingYearFilter.value = '';
       renderBookingsTable();
+    });
+  }
+
+  // Set up Check & Resync Missing Google Bookings Panel
+  const btnCheckMissingGoogleSync = document.getElementById('btnCheckMissingGoogleSync');
+  const btnCloseMissingGooglePanel = document.getElementById('btnCloseMissingGooglePanel');
+  const chkIncludePastMissingGoogle = document.getElementById('chkIncludePastMissingGoogle');
+  const btnSyncAllMissingGoogle = document.getElementById('btnSyncAllMissingGoogle');
+
+  if (btnCheckMissingGoogleSync) {
+    btnCheckMissingGoogleSync.addEventListener('click', checkMissingGoogleSync);
+  }
+  if (btnCloseMissingGooglePanel) {
+    btnCloseMissingGooglePanel.addEventListener('click', () => {
+      const panel = document.getElementById('missingGoogleSyncPanel');
+      if (panel) panel.style.display = 'none';
+    });
+  }
+  if (chkIncludePastMissingGoogle) {
+    chkIncludePastMissingGoogle.addEventListener('change', checkMissingGoogleSync);
+  }
+  if (btnSyncAllMissingGoogle) {
+    btnSyncAllMissingGoogle.addEventListener('click', async () => {
+      if (cachedMissingGoogleGroups.length === 0) return;
+      btnSyncAllMissingGoogle.disabled = true;
+      btnSyncAllMissingGoogle.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> กำลังซิงก์ทั้งหมด...';
+      const remaining = [];
+      for (const group of cachedMissingGoogleGroups) {
+        const ok = await syncMissingBookingGroupToGoogle(group);
+        if (!ok) remaining.push(group);
+      }
+      cachedMissingGoogleGroups = remaining;
+      const includeAllPast = Boolean(document.getElementById('chkIncludePastMissingGoogle')?.checked);
+      renderMissingGoogleSyncGroups(cachedMissingGoogleGroups, includeAllPast);
+      btnSyncAllMissingGoogle.disabled = false;
+      btnSyncAllMissingGoogle.innerHTML = '<i class="fa-solid fa-cloud-arrow-up"></i> ซิงก์ทั้งหมด + แจ้ง LINE';
     });
   }
 
