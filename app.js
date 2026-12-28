@@ -1165,8 +1165,19 @@ function mapSupabaseBookingRow(b) {
     holdId: hId,
     holdExpiresAt: expTime,
     isRainout: notes.includes('[ฝนตก]'),
+    isSuspended: notes.includes('[งดให้บริการ]'),
     calendarEventId: b.calendar_event_id || ""
   };
+}
+
+function isBookingExcludedFromRevenue(b) {
+  const notes = (b && b.adminNotes) ? b.adminNotes : '';
+  return !!(
+    (b && (b.isRainout || b.isSuspended)) ||
+    notes.includes('[ฝนตก]') ||
+    notes.includes('[🌧️]') ||
+    notes.includes('[งดให้บริการ]')
+  );
 }
 
 function applySystemConfigRows(rows) {
@@ -3439,7 +3450,7 @@ function renderAdminDashboard() {
   const nonCourtTransactions = state.transactions.filter(tx => tx.category !== 'Court Rental');
   const activeCourtTransactions = state.bookings
     .filter(b => b.status !== 'pending_hold' && b.status !== 'cancelled')
-    .filter(b => !(b.isRainout || (b.adminNotes || '').includes('[ฝนตก]') || (b.adminNotes || '').includes('[🌧️]')))
+    .filter(b => !isBookingExcludedFromRevenue(b))
     .map(b => ({
       id: 'tx_b_' + b.id,
       date: b.date,
@@ -3498,8 +3509,7 @@ function renderAdminDashboard() {
 
   let courtRentalRevenue = 0;
   filteredBookingsForMetrics.forEach(b => {
-    const isRain = b.isRainout || (b.adminNotes || '').includes('[ฝนตก]') || (b.adminNotes || '').includes('[🌧️]');
-    if (!isRain) {
+    if (!isBookingExcludedFromRevenue(b)) {
       courtRentalRevenue += getEffectivePlayedFee(b);
     }
   });
@@ -4156,6 +4166,7 @@ function renderBookingsTable() {
     const isPast = bookingEndDateTime < new Date();
 
     const isRainout = booking.isRainout || (booking.adminNotes || '').includes('[ฝนตก]');
+    const isSuspended = booking.isSuspended || (booking.adminNotes || '').includes('[งดให้บริการ]');
 
     let actionCellHTML = '';
     if (isRainout) {
@@ -4164,6 +4175,15 @@ function renderBookingsTable() {
           <i class="fa-solid fa-cloud-rain"></i> ${state.language === 'th' ? 'ฝนตก (หักรายได้แล้ว)' : 'Rainout (-Fee)'}
         </span>
         <button class="btn-undo-rainout" data-undo-id="${booking.id}" title="${state.language === 'th' ? 'ยกเลิกสถานะฝนตก (คืนค่ารายได้)' : 'Undo Rainout'}" style="background: none; border: none; color: var(--text-secondary); cursor: pointer; padding: 2px 4px; font-size: 0.85rem; display: inline-flex; align-items: center; transition: color 0.2s;">
+          <i class="fa-solid fa-rotate-left"></i>
+        </button>
+      `;
+    } else if (isSuspended) {
+      actionCellHTML = `
+        <span class="badge" style="background: rgba(245, 158, 11, 0.15); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.35); padding: 0.35rem 0.65rem; border-radius: 6px; font-weight: 600; font-size: 0.8rem; display: inline-flex; align-items: center; gap: 0.25rem;">
+          <i class="fa-solid fa-ban"></i> ${state.language === 'th' ? 'งดให้บริการ (หักรายได้แล้ว)' : 'Closed (-Fee)'}
+        </span>
+        <button class="btn-undo-suspended" data-undo-suspended-id="${booking.id}" title="${state.language === 'th' ? 'ยกเลิกสถานะงดให้บริการ (คืนค่ารายได้)' : 'Undo Closed Status'}" style="background: none; border: none; color: var(--text-secondary); cursor: pointer; padding: 2px 4px; font-size: 0.85rem; display: inline-flex; align-items: center; transition: color 0.2s;">
           <i class="fa-solid fa-rotate-left"></i>
         </button>
       `;
@@ -4185,6 +4205,9 @@ function renderBookingsTable() {
         ${normalButtons}
         <button class="btn-rainout-sm" data-rain-id="${booking.id}" style="padding: 0.35rem 0.6rem; font-size: 0.8rem; background: rgba(59, 130, 246, 0.15); color: #60a5fa; border: 1px solid rgba(59, 130, 246, 0.35); border-radius: 6px; cursor: pointer; font-weight: 600; display: inline-flex; align-items: center; gap: 0.25rem; transition: all 0.2s;" title="${state.language === 'th' ? 'ระบุว่าฝนตกเพื่อหักลบรายได้' : 'Mark as Rainout'}">
           <i class="fa-solid fa-cloud-rain"></i> ${state.language === 'th' ? 'ฝนตก' : 'Rainout'}
+        </button>
+        <button class="btn-suspended-sm" data-suspended-id="${booking.id}" style="padding: 0.35rem 0.6rem; font-size: 0.8rem; background: rgba(245, 158, 11, 0.15); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.35); border-radius: 6px; cursor: pointer; font-weight: 600; display: inline-flex; align-items: center; gap: 0.25rem; transition: all 0.2s;" title="${state.language === 'th' ? 'ระบุว่างดให้บริการเพื่อหักลบรายได้' : 'Mark as Closed / Suspended'}">
+          <i class="fa-solid fa-ban"></i> ${state.language === 'th' ? 'งดให้บริการ' : 'Closed'}
         </button>
       `;
     }
@@ -4266,6 +4289,20 @@ function renderBookingsTable() {
     if (undoRainoutBtn) {
       undoRainoutBtn.addEventListener('click', () => {
         undoBookingRainout(booking.id);
+      });
+    }
+
+    const suspendedBtn = row.querySelector('.btn-suspended-sm');
+    if (suspendedBtn) {
+      suspendedBtn.addEventListener('click', () => {
+        markBookingAsSuspended(booking.id);
+      });
+    }
+
+    const undoSuspendedBtn = row.querySelector('.btn-undo-suspended');
+    if (undoSuspendedBtn) {
+      undoSuspendedBtn.addEventListener('click', () => {
+        undoBookingSuspended(booking.id);
       });
     }
 
@@ -4358,7 +4395,7 @@ function getCombinedTransactions() {
   const nonCourtTransactions = state.transactions.filter(tx => tx.category !== 'Court Rental');
   const activeCourtTransactions = state.bookings
     .filter(b => b.status !== 'pending_hold' && b.status !== 'cancelled')
-    .filter(b => !(b.isRainout || (b.adminNotes || '').includes('[ฝนตก]') || (b.adminNotes || '').includes('[🌧️]')))
+    .filter(b => !isBookingExcludedFromRevenue(b))
     .map(b => ({
       id: 'tx_b_' + b.id,
       date: b.date,
@@ -4639,102 +4676,150 @@ async function cancelBooking(bookingId) {
   renderAdminDashboard();
 }
 
-async function markBookingAsRainout(bookingId) {
+/**
+ * Shared helper for marking/undoing revenue-excluding booking tags ([ฝนตก], [งดให้บริการ])
+ * without affecting court slot reservation status.
+ */
+async function setBookingExclusionStatus(bookingId, { tag, stateFlag, confirmMsg, logAction, logDetails, successMsg, failMsg, isUndo }) {
   const booking = state.bookings.find(b => b.id === bookingId);
   if (!booking) return;
-
-  const confirmMsg = state.language === 'th' ?
-    `ยืนยันระบุรายการจองของ '${booking.name}' เวลา [${booking.slot}] เป็น 'ฝนตก'?\n\n(ระบบจะทำการหักลบรายได้จำนวน ${booking.fee.toLocaleString()} บาท ออกจาก Dashboard อัตโนมัติ โดยยังคงบันทึกคิวบนปฏิทินไว้ตามเดิม)` :
-    `Mark booking for '${booking.name}' [${booking.slot}] as 'Rainout'?\n\n(This will deduct ${booking.fee} ฿ from revenue metrics while keeping the slot reserved on the calendar).`;
 
   if (!confirm(confirmMsg)) return;
 
   try {
-    showToast(state.language === 'th' ? "กำลังปรับปรุงข้อมูล..." : "Updating...", 'info');
-
-    // 1. Delete associated transaction from Supabase (if connected)
-    if (supabaseClient) {
-      const { error: txErr } = await supabaseClient
-        .from('transactions')
-        .delete()
-        .eq('booking_id', bookingId);
-      if (txErr) console.warn("Error deleting transaction for rainout:", txErr);
-    }
-
-    // 2. Remove from local state.transactions
-    state.transactions = state.transactions.filter(tx => tx.bookingId !== bookingId && tx.id !== 'tx_b_' + bookingId);
-
-    // 3. Mark booking as rainout and append [ฝนตก] tag to adminNotes
-    booking.isRainout = true;
-    const rainTag = '[ฝนตก]';
-    if (!booking.adminNotes) {
-      booking.adminNotes = rainTag;
-    } else if (!booking.adminNotes.includes(rainTag)) {
-      booking.adminNotes = `${rainTag} ${booking.adminNotes}`;
-    }
-
-    if (supabaseClient) {
-      await updateBookingNoteInSupabase(booking.id, booking.adminNotes);
-    }
-
-    // 4. Record Admin Log
-    logAdminActionToGas(
-      "ระบุฝนตก (Rainout)", 
-      booking.name, 
-      booking.phone || "-", 
-      `ระบุฝนตกวันที่ ${booking.date} (${booking.slot}) หักรายได้ ${booking.fee} ฿`
+    showToast(
+      state.language === 'th'
+        ? (isUndo ? "กำลังคืนค่ารายได้..." : "กำลังปรับปรุงข้อมูล...")
+        : (isUndo ? "Restoring revenue..." : "Updating..."),
+      'info'
     );
 
+    if (isUndo) {
+      const courtTx = {
+        id: 'tx_b_' + booking.id,
+        date: booking.date,
+        type: 'income',
+        category: 'Court Rental',
+        amount: booking.fee,
+        description: `ค่าเช่าสนาม: คุณ ${booking.name} (${booking.slot}) [Receipt: ${booking.receiptNo || 'N/A'}]` + (booking.requireCoach ? ' (+โค้ช)' : ''),
+        bookingId: booking.id
+      };
+      await addTransactionToSupabase(courtTx);
+
+      booking[stateFlag] = false;
+      if (booking.adminNotes) {
+        const escapedTag = tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        booking.adminNotes = booking.adminNotes.replace(new RegExp(escapedTag + '\\s*', 'g'), '').trim();
+        if (supabaseClient) {
+          await updateBookingNoteInSupabase(booking.id, booking.adminNotes);
+        }
+      }
+    } else {
+      if (supabaseClient) {
+        const { error: txErr } = await supabaseClient
+          .from('transactions')
+          .delete()
+          .eq('booking_id', bookingId);
+        if (txErr) console.warn("Error deleting transaction for status tag:", txErr);
+      }
+
+      state.transactions = state.transactions.filter(tx => tx.bookingId !== bookingId && tx.id !== 'tx_b_' + bookingId);
+
+      booking[stateFlag] = true;
+      if (!booking.adminNotes) {
+        booking.adminNotes = tag;
+      } else if (!booking.adminNotes.includes(tag)) {
+        booking.adminNotes = `${tag} ${booking.adminNotes}`;
+      }
+
+      if (supabaseClient) {
+        await updateBookingNoteInSupabase(booking.id, booking.adminNotes);
+      }
+    }
+
+    if (logAction) {
+      logAdminActionToGas(logAction, booking.name, booking.phone || "-", logDetails);
+    }
+
     saveStateToStorage();
-    showToast(state.language === 'th' ? "ระบุรายการเป็น 'ฝนตก' และหักลบรายได้เรียบร้อยแล้ว" : "Marked as Rainout and deducted revenue successfully", 'success');
+    showToast(successMsg, 'success');
     renderAdminDashboard();
   } catch (err) {
-    console.error("Failed to mark booking as rainout:", err);
-    showToast(state.language === 'th' ? "ไม่สามารถปรับสถานะฝนตกได้" : "Failed to mark as rainout", 'error');
+    console.error("Failed to update booking exclusion status:", err);
+    showToast(failMsg, 'error');
   }
+}
+
+async function markBookingAsRainout(bookingId) {
+  const booking = state.bookings.find(b => b.id === bookingId);
+  if (!booking) return;
+
+  await setBookingExclusionStatus(bookingId, {
+    tag: '[ฝนตก]',
+    stateFlag: 'isRainout',
+    isUndo: false,
+    confirmMsg: state.language === 'th'
+      ? `ยืนยันระบุรายการจองของ '${booking.name}' เวลา [${booking.slot}] เป็น 'ฝนตก'?\n\n(ระบบจะทำการหักลบรายได้จำนวน ${booking.fee.toLocaleString()} บาท ออกจาก Dashboard อัตโนมัติ โดยยังคงบันทึกคิวบนปฏิทินไว้ตามเดิม)`
+      : `Mark booking for '${booking.name}' [${booking.slot}] as 'Rainout'?\n\n(This will deduct ${booking.fee} ฿ from revenue metrics while keeping the slot reserved on the calendar).`,
+    logAction: "ระบุฝนตก (Rainout)",
+    logDetails: `ระบุฝนตกวันที่ ${booking.date} (${booking.slot}) หักรายได้ ${booking.fee} ฿`,
+    successMsg: state.language === 'th' ? "ระบุรายการเป็น 'ฝนตก' และหักลบรายได้เรียบร้อยแล้ว" : "Marked as Rainout and deducted revenue successfully",
+    failMsg: state.language === 'th' ? "ไม่สามารถปรับสถานะฝนตกได้" : "Failed to mark as rainout"
+  });
 }
 
 async function undoBookingRainout(bookingId) {
   const booking = state.bookings.find(b => b.id === bookingId);
   if (!booking) return;
 
-  const confirmMsg = state.language === 'th' ?
-    `คุณต้องการยกเลิกสถานะ 'ฝนตก' ของคุณ '${booking.name}' และคืนค่ารายได้ (${booking.fee.toLocaleString()} บาท) เข้าสู่ Dashboard ใช่หรือไม่?` :
-    `Undo Rainout for '${booking.name}' and restore ${booking.fee} ฿ revenue?`;
+  await setBookingExclusionStatus(bookingId, {
+    tag: '[ฝนตก]',
+    stateFlag: 'isRainout',
+    isUndo: true,
+    confirmMsg: state.language === 'th'
+      ? `คุณต้องการยกเลิกสถานะ 'ฝนตก' ของคุณ '${booking.name}' และคืนค่ารายได้ (${booking.fee.toLocaleString()} บาท) เข้าสู่ Dashboard ใช่หรือไม่?`
+      : `Undo Rainout for '${booking.name}' and restore ${booking.fee} ฿ revenue?`,
+    logAction: "ยกเลิกสถานะฝนตก (Undo Rainout)",
+    logDetails: `ยกเลิกสถานะฝนตกวันที่ ${booking.date} (${booking.slot}) คืนรายได้ ${booking.fee} ฿`,
+    successMsg: state.language === 'th' ? "คืนค่ารายได้เรียบร้อยแล้ว" : "Restored revenue successfully",
+    failMsg: state.language === 'th' ? "ไม่สามารถคืนค่ารายได้ได้" : "Failed to restore revenue"
+  });
+}
 
-  if (!confirm(confirmMsg)) return;
+async function markBookingAsSuspended(bookingId) {
+  const booking = state.bookings.find(b => b.id === bookingId);
+  if (!booking) return;
 
-  try {
-    showToast(state.language === 'th' ? "กำลังคืนค่ารายได้..." : "Restoring revenue...", 'info');
+  await setBookingExclusionStatus(bookingId, {
+    tag: '[งดให้บริการ]',
+    stateFlag: 'isSuspended',
+    isUndo: false,
+    confirmMsg: state.language === 'th'
+      ? `ยืนยันระบุรายการจองของ '${booking.name}' เวลา [${booking.slot}] เป็น 'งดให้บริการ'?\n\n(ระบบจะทำการหักลบรายได้จำนวน ${booking.fee.toLocaleString()} บาท ออกจาก Dashboard, หน้าบัญชี และบิลรายวันอัตโนมัติ โดยยังคงบันทึกคิวบนปฏิทินไว้ตามเดิม)`
+      : `Mark booking for '${booking.name}' [${booking.slot}] as 'Closed / Suspended'?\n\n(This will deduct ${booking.fee} ฿ from revenue and accounting while keeping the slot reserved on the calendar).`,
+    logAction: "งดให้บริการ (Closed/Suspended)",
+    logDetails: `ระบุงดให้บริการวันที่ ${booking.date} (${booking.slot}) หักรายได้ ${booking.fee} ฿`,
+    successMsg: state.language === 'th' ? "ระบุรายการเป็น 'งดให้บริการ' และหักลบรายได้เรียบร้อยแล้ว" : "Marked as Closed and deducted revenue successfully",
+    failMsg: state.language === 'th' ? "ไม่สามารถปรับสถานะงดให้บริการได้" : "Failed to mark as closed"
+  });
+}
 
-    // 1. Re-add revenue transaction
-    const courtTx = {
-      id: 'tx_b_' + booking.id,
-      date: booking.date,
-      type: 'income',
-      category: 'Court Rental',
-      amount: booking.fee,
-      description: `ค่าเช่าสนาม: คุณ ${booking.name} (${booking.slot}) [Receipt: ${booking.receiptNo || 'N/A'}]` + (booking.requireCoach ? ' (+โค้ช)' : ''),
-      bookingId: booking.id
-    };
-    await addTransactionToSupabase(courtTx);
+async function undoBookingSuspended(bookingId) {
+  const booking = state.bookings.find(b => b.id === bookingId);
+  if (!booking) return;
 
-    // 2. Remove [ฝนตก] tag from admin notes & state
-    booking.isRainout = false;
-    if (booking.adminNotes) {
-      booking.adminNotes = booking.adminNotes.replace(/\[ฝนตก\]\s*/g, '').trim();
-      if (supabaseClient) {
-        await updateBookingNoteInSupabase(booking.id, booking.adminNotes);
-      }
-    }
-
-    saveStateToStorage();
-    showToast(state.language === 'th' ? "คืนค่ารายได้เรียบร้อยแล้ว" : "Restored revenue successfully", 'success');
-    renderAdminDashboard();
-  } catch (err) {
-    console.error("Failed to undo rainout:", err);
-    showToast(state.language === 'th' ? "ไม่สามารถคืนค่ารายได้ได้" : "Failed to restore revenue", 'error');
-  }
+  await setBookingExclusionStatus(bookingId, {
+    tag: '[งดให้บริการ]',
+    stateFlag: 'isSuspended',
+    isUndo: true,
+    confirmMsg: state.language === 'th'
+      ? `คุณต้องการยกเลิกสถานะ 'งดให้บริการ' ของคุณ '${booking.name}' และคืนค่ารายได้ (${booking.fee.toLocaleString()} บาท) เข้าสู่ระบบบัญชีและ Dashboard ใช่หรือไม่?`
+      : `Undo Closed status for '${booking.name}' and restore ${booking.fee} ฿ revenue?`,
+    logAction: "ยกเลิกสถานะงดให้บริการ (Undo Closed)",
+    logDetails: `ยกเลิกสถานะงดให้บริการวันที่ ${booking.date} (${booking.slot}) คืนรายได้ ${booking.fee} ฿`,
+    successMsg: state.language === 'th' ? "คืนค่ารายได้เรียบร้อยแล้ว" : "Restored revenue successfully",
+    failMsg: state.language === 'th' ? "ไม่สามารถคืนค่ารายได้ได้" : "Failed to restore revenue"
+  });
 }
 
 // === Reschedule Booking functions ===

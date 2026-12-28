@@ -2121,8 +2121,9 @@
               (b.booking_date && String(b.booking_date).startsWith('1970-01-01'))
             );
             if (isSystemRow) return false;
-            const isRain = b.is_rainout || (b.admin_notes || '').includes('[ฝนตก]') || (b.admin_notes || '').includes('[🌧️]');
-            return !isRain;
+            const notes = String(b.admin_notes || '');
+            const isExcluded = b.is_rainout || notes.includes('[ฝนตก]') || notes.includes('[🌧️]') || notes.includes('[งดให้บริการ]');
+            return !isExcluded;
           })
           .map(b => {
             let rawDate = b.booking_date;

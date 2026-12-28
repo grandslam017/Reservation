@@ -34,8 +34,8 @@ function saveInvoiceForDateToDrive(targetDateStr) {
     let logoSrc = "";
 
     const invQuery = invoiceDate
-      ? (SUPABASE_URL + "/rest/v1/daily_invoices?invoice_date=eq." + encodeURIComponent(invoiceDate) + "&limit=1")
-      : (SUPABASE_URL + "/rest/v1/daily_invoices?order=invoice_date.desc&limit=1");
+      ? (SUPABASE_URL + "/rest/v1/daily_invoices?select=invoice_date,invoice_no,receipt_no,html_content&invoice_date=eq." + encodeURIComponent(invoiceDate) + "&limit=1")
+      : (SUPABASE_URL + "/rest/v1/daily_invoices?select=invoice_date,invoice_no,receipt_no,html_content&order=invoice_date.desc&limit=1");
 
     const invRes = UrlFetchApp.fetch(invQuery, { method: "get", headers: headers, muteHttpExceptions: true });
     if (invRes.getResponseCode() === 200) {
@@ -77,8 +77,8 @@ function saveInvoiceForDateToDrive(targetDateStr) {
       }
     }
 
-    // 2. ดึงข้อมูลการจองจริงของวันนั้นจากตาราง bookings ใน Supabase
-    const bookingsUrl = SUPABASE_URL + "/rest/v1/bookings?select=*&booking_date=eq." + encodeURIComponent(invoiceDate) + "&order=time_slot.asc";
+    // 2. ดึงข้อมูลการจองจริงของวันนั้นจากตาราง bookings ใน Supabase (เลือกเฉพาะคอลัมน์ที่ใช้)
+    const bookingsUrl = SUPABASE_URL + "/rest/v1/bookings?select=id,booking_date,time_slot,fee,status,admin_notes&booking_date=eq." + encodeURIComponent(invoiceDate) + "&order=time_slot.asc";
     const bookingsRes = UrlFetchApp.fetch(bookingsUrl, { method: "get", headers: headers, muteHttpExceptions: true });
     if (bookingsRes.getResponseCode() !== 200) {
       Logger.log("Error fetching bookings from Supabase: " + bookingsRes.getContentText());
@@ -98,7 +98,7 @@ function saveInvoiceForDateToDrive(targetDateStr) {
       );
       if (isSystemRow) return false;
       const notes = String(b.admin_notes || "");
-      if (notes.indexOf("[ฝนตก]") !== -1 || notes.indexOf("[🌧️]") !== -1 || b.is_rainout) return false;
+      if (notes.indexOf("[ฝนตก]") !== -1 || notes.indexOf("[🌧️]") !== -1 || notes.indexOf("[งดให้บริการ]") !== -1 || b.is_rainout) return false;
       return true;
     });
 
@@ -244,33 +244,41 @@ function buildCourtSummaryDocHtml(docType, docNo, thaiDate, items, totalAmount, 
     '  <style>',
     '    @page { size: A4 portrait; margin: 10mm; }',
     '    * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }',
-    '    body { font-family: "Sarabun", sans-serif; margin: 0; padding: 20px; background-color: #ffffff; color: #000000; }',
-    '    .font-prompt { font-family: "Prompt", "Sarabun", sans-serif; }',
-    '    .invoice-card { max-width: 820px; margin: 0 auto; background: #ffffff; padding: 30px 35px; }',
-    '    .header-table { width: 100%; border-collapse: collapse; margin-bottom: 20px; }',
-    '    .header-table td { vertical-align: top; padding: 0; }',
+    '    body { font-family: \'Sarabun\', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; margin: 0; padding: 20px; background-color: #f1f5f9; color: #000000; }',
+    '    .font-prompt { font-family: \'Prompt\', \'Sarabun\', sans-serif; }',
+    '    .invoice-card { max-width: 820px; margin: 0 auto; background: #ffffff; padding: 35px 40px; border-radius: 8px; border: 1px solid #cbd5e1; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.07); }',
+    '    .header-table { width: 100%; border-collapse: collapse; border: none; margin-bottom: 20px; }',
+    '    .header-table td { border: none; vertical-align: top; padding: 0; }',
     '    .company-logo { width: 85px; height: 85px; object-fit: contain; border-radius: 50%; border: 2px solid #fcd34d; margin-right: 16px; }',
-    '    .company-name-th { font-size: 18px; font-weight: bold; color: #000000; margin: 0 0 4px 0; }',
-    '    .company-name-en { font-size: 13px; font-weight: bold; color: #d97706; margin: 0 0 8px 0; letter-spacing: 0.5px; }',
+    '    .company-name-th { font-size: 18px; font-weight: bold; color: #000000; margin: 0 0 4px 0; white-space: nowrap; }',
+    '    .company-name-en { font-size: 13px; font-weight: bold; color: #d97706; margin: 0 0 8px 0; letter-spacing: 0.5px; white-space: nowrap; }',
     '    .company-info { font-size: 12px; line-height: 1.6; color: #000000; }',
+    '    .company-info div { white-space: nowrap; }',
     '    .invoice-title { font-size: 26px; font-weight: 800; color: #000000; margin: 0; text-align: right; }',
     '    .invoice-subtitle { font-size: 13px; font-weight: bold; color: #d97706; margin: 0 0 12px 0; text-align: right; letter-spacing: 2px; }',
     '    .info-box { border: 1px solid #000000; border-radius: 6px; padding: 8px 12px; background: #ffffff; width: 250px; margin-left: auto; }',
-    '    .info-box table { width: 100%; border-collapse: collapse; }',
-    '    .info-box td { padding: 2px 0; font-size: 12px; color: #000000; }',
+    '    .info-box table { width: 100%; border-collapse: collapse; border: none; }',
+    '    .info-box td { border: none; padding: 2px 0; font-size: 12px; color: #000000; }',
     '    .info-box .label { font-weight: 600; text-align: left; }',
     '    .info-box .value { font-weight: bold; text-align: right; }',
     '    .items-table { width: 100%; border-collapse: collapse; border: 1px solid #000000; margin-top: 25px; }',
     '    .items-table th { background-color: #f8fafc; border: 1px solid #000000; padding: 10px 8px; font-size: 13px; font-weight: bold; color: #000000; text-align: center; }',
     '    .items-table td { border: 1px solid #000000; padding: 12px 10px; font-size: 13px; color: #000000; }',
-    '    .text-center { text-align: center; } .text-right { text-align: right; } .font-bold { font-weight: bold; }',
+    '    .items-table .text-center { text-align: center; }',
+    '    .items-table .text-left { text-align: left; }',
+    '    .items-table .text-right { text-align: right; }',
+    '    .items-table .font-bold { font-weight: bold; }',
     '    .tfoot-row td { background-color: #f8fafc; border: 1px solid #000000; padding: 12px 10px; font-weight: bold; font-size: 13px; }',
-    '    .signature-container { margin-top: 90px; width: 280px; text-align: center; }',
+    '    .signature-container { margin-top: 110px; width: 280px; text-align: center; }',
     '    .signature-line { border-bottom: 1px solid #000000; height: 45px; margin-bottom: 8px; }',
-    '    .signature-title { font-size: 13px; font-weight: bold; margin: 0; }',
-    '    .signature-company { font-size: 12px; font-weight: 600; margin: 2px 0 0 0; }',
-    '    .signature-date { font-size: 12px; font-weight: bold; margin: 4px 0 0 0; }',
+    '    .signature-title { font-size: 13px; font-weight: bold; color: #000000; margin: 0; }',
+    '    .signature-company { font-size: 12px; font-weight: 600; color: #000000; margin: 2px 0 0 0; }',
+    '    .signature-date { font-size: 12px; font-weight: bold; color: #000000; margin: 4px 0 0 0; }',
     '    .system-footer { margin-top: 50px; padding-top: 15px; border-top: 1px solid #e2e8f0; text-align: center; font-size: 11px; color: #000000; }',
+    '    @media print {',
+    '      body { background: #ffffff !important; padding: 0 !important; }',
+    '      .invoice-card { border: none !important; box-shadow: none !important; padding: 0 !important; max-width: 100% !important; }',
+    '    }',
     '  </style>',
     '</head>',
     '<body>',
@@ -288,7 +296,7 @@ function buildCourtSummaryDocHtml(docType, docNo, thaiDate, items, totalAmount, 
     '            <div><strong>โทรศัพท์:</strong> 089-4932242</div>',
     '          </div>',
     '        </td>',
-    '        <td style="width: 270px; text-align: right;">',
+    '        <td style="width: 260px; text-align: right;">',
     '          <div class="invoice-title font-prompt">' + titleTh + '</div>',
     '          <div class="invoice-subtitle font-prompt">' + titleEn + '</div>',
     '          <div class="info-box">',

@@ -138,13 +138,12 @@ function doGet(e) {
     if (action === "testSlipAi") {
       const testUrl = (e.parameter && e.parameter.url) ? e.parameter.url : "https://eqwmodrhorcbwsshbepg.supabase.co/storage/v1/object/public/slips/R.202611263_1795264424968.jpg";
       const testFee = (e.parameter && e.parameter.fee) ? parseFloat(e.parameter.fee) : 1.00;
-      const geminiKey = getCleanScriptProperty("GEMINI_API_KEY") || getCleanScriptProperty("GEMINI_KEY") || getCleanScriptProperty("GOOGLE_API_KEY");
-      const iappKey = getCleanScriptProperty("IAPP_API_KEY") || getCleanScriptProperty("OPENTHAI_API_KEY") || "iapp_live_56a8f920aa8e17eb6c0f861b89042ec2d9c6f1446315eac3c0ea29e3852c94a1";
+      const geminiKey = getCleanScriptProperty("GEMINI_API_KEY") || getCleanScriptProperty("GEMINI_KEY") || getCleanScriptProperty("GOOGLE_API_KEY") || getCleanScriptProperty("GEMINI_APIKEY");
       const analysis = analyzePaymentSlip(testUrl, testFee, null);
       return ContentService.createTextOutput(JSON.stringify({
         status: "test_completed",
         hasGeminiKey: !!geminiKey,
-        hasIappKey: !!iappKey,
+        engine: "Gemini Vision AI",
         testUrl: testUrl,
         analysis: analysis
       }, null, 2)).setMimeType(ContentService.MimeType.JSON);
@@ -753,19 +752,17 @@ function sendLineMessageReminder(lineUserId, name, dateStr, slots, receiptNo, re
 }
 
 // ==========================================
-// 🤖 HYBRID AI SLIP VERIFICATION & EXTRACTION
-// Primary: OpenThai 2.1 OCR (iApp Technology) - รวดเร็ว (~0.4 วินาที) และแม่นยำสูงกับฟอนต์สลิปธนาคารไทย
-// Fallback: Google Gemini Vision AI - สลับทำงานอัตโนมัติหาก OpenThai เกิดข้อผิดพลาด
+// 🤖 AI SLIP VERIFICATION & EXTRACTION (Gemini Vision AI)
+// ใช้ Google Gemini Vision AI เป็นตัวหลักในการอ่านและตรวจสอบสลิปโดยตรง (ไม่ต้องพึ่ง OpenThai 2.1 OCR)
 // ==========================================
 
 /**
- * ฟังก์ชันหลักในการตรวจสอบสลิปโอนเงิน (ระบบ Hybrid)
+ * ฟังก์ชันหลักในการตรวจสอบสลิปโอนเงิน (Gemini Vision AI)
  * ลำดับ:
  * 1. ดาวน์โหลดไฟล์ภาพสลิปจาก Supabase Storage
- * 2. ทดลองอ่านข้อมูลด้วย OpenThai 2.1 OCR (iApp API)
- * 3. หาก OpenThai ไม่สำเร็จ/อ่านไม่ออก จะสลับมาใช้ Google Gemini Vision AI (Fallback) ทันที
- * 4. ตรวจสอบความถูกต้องของยอดเงินเทียบกับยอดที่ต้องชำระ (expectedFee)
- * 5. ตรวจสอบหมายเลขอ้างอิงสลิปซ้ำ (Duplicate Detection) ใน Google Sheets
+ * 2. อ่านข้อมูลจากภาพสลิปด้วย Google Gemini Vision AI
+ * 3. ตรวจสอบความถูกต้องของยอดเงินเทียบกับยอดที่ต้องชำระ (expectedFee)
+ * 4. ตรวจสอบหมายเลขอ้างอิงสลิปซ้ำ (Duplicate Detection) ใน Google Sheets
  */
 function analyzePaymentSlip(slipUrl, expectedFee, bookingSheet) {
   const result = {
@@ -777,7 +774,7 @@ function analyzePaymentSlip(slipUrl, expectedFee, bookingSheet) {
     status: "รอตรวจสอบ (ไม่มีสลิป)",
     amountMatch: false,
     isDuplicate: false,
-    engine: "-",
+    engine: "Gemini Vision AI",
     debugInfo: ""
   };
 
@@ -809,53 +806,17 @@ function analyzePaymentSlip(slipUrl, expectedFee, bookingSheet) {
     return result;
   }
 
-  // 2. Engine 1: OpenThai 2.1 OCR (iApp Technology)
-  let openThaiResult = null;
-  try {
-    openThaiResult = analyzeSlipWithOpenThai(imageBlob, expectedFee, bookingSheet);
-    if (openThaiResult && openThaiResult.amount > 0 && openThaiResult.refNo && openThaiResult.refNo !== "-") {
-      openThaiResult.engine = "OpenThai 2.1 OCR";
-      return openThaiResult;
-    }
-    if (openThaiResult && openThaiResult.debugInfo) {
-      result.debugInfo = "OpenThai: " + openThaiResult.debugInfo + " | ";
-    }
-  } catch (otErr) {
-    logError("OpenThai OCR Error", "analyzePaymentSlip", otErr.toString(), "WARNING");
-    result.debugInfo = "OpenThai Exception: " + otErr.toString() + " | ";
-  }
-
-  // 3. Engine 2 (Fallback / Gap Filling): Google Gemini Vision AI
+  // 2. อ่านและตรวจสอบข้อมูลสลิปด้วย Google Gemini Vision AI โดยตรง
   try {
     const geminiResult = analyzeSlipWithGemini(imageBlob, expectedFee, bookingSheet);
     if (geminiResult) {
-      // หาก OpenThai อ่านข้อมูลบางส่วนได้ ให้นำมาเติมเต็มช่องว่างที่ Gemini ขาด หรือนำผลที่ดีที่สุดมารวมกัน
-      if (openThaiResult) {
-        if (!geminiResult.amount && openThaiResult.amount) geminiResult.amount = openThaiResult.amount;
-        if ((!geminiResult.refNo || geminiResult.refNo === "-") && openThaiResult.refNo && openThaiResult.refNo !== "-") geminiResult.refNo = openThaiResult.refNo;
-        if ((!geminiResult.senderName || geminiResult.senderName === "-") && openThaiResult.senderName && openThaiResult.senderName !== "-") geminiResult.senderName = openThaiResult.senderName;
-        if ((!geminiResult.transferTime || geminiResult.transferTime === "-") && openThaiResult.transferTime && openThaiResult.transferTime !== "-") geminiResult.transferTime = openThaiResult.transferTime;
-        if ((!geminiResult.bank || geminiResult.bank === "-") && openThaiResult.bank && openThaiResult.bank !== "-") geminiResult.bank = openThaiResult.bank;
-      }
-      if (geminiResult.amount > 0 || (geminiResult.refNo && geminiResult.refNo !== "-")) {
-        geminiResult.engine = openThaiResult ? "Hybrid (OpenThai + Gemini)" : "Gemini Vision AI";
-        validateSlipAmount(geminiResult, expectedFee);
-        checkDuplicateSlipRef(geminiResult, bookingSheet);
-        return geminiResult;
-      }
+      return geminiResult;
     }
   } catch (gemErr) {
-    logError("Gemini Vision Error", "analyzePaymentSlip", gemErr.toString(), "WARNING");
-    result.status = "❌ AI ทั้งสองระบบขัดข้อง";
-    result.debugInfo = (result.debugInfo + "Gemini Exception: " + gemErr.toString()).substring(0, 250);
-  }
-
-  // หาก Gemini ใช้งานไม่ได้หรือไม่พบข้อมูล แต่ OpenThai ได้ข้อมูลบางส่วน (เช่น เจอยอดหรือเจอเลขอ้างอิง) ให้ใช้ OpenThai
-  if (openThaiResult && (openThaiResult.amount > 0 || (openThaiResult.refNo && openThaiResult.refNo !== "-"))) {
-    openThaiResult.engine = "OpenThai 2.1 OCR";
-    validateSlipAmount(openThaiResult, expectedFee);
-    checkDuplicateSlipRef(openThaiResult, bookingSheet);
-    return openThaiResult;
+    logError("Gemini Vision Error", "analyzePaymentSlip", gemErr.toString(), "ERROR");
+    result.status = "❌ ระบบ AI ตรวจสลิปขัดข้อง";
+    result.debugInfo = gemErr.toString().substring(0, 200);
+    return result;
   }
 
   result.status = "❌ ไม่สามารถอ่านข้อมูลจากสลิปได้";
@@ -1259,7 +1220,7 @@ function cleanSenderName(name) {
 }
 
 /**
- * Engine 2 (Fallback): Google Gemini Vision AI
+ * Engine หลัก: Google Gemini Vision AI (อ่านภาพสลิปโดยตรง ไม่ต้องพึ่ง OpenThai 2.1 OCR)
  */
 function analyzeSlipWithGemini(imageBlob, expectedFee, bookingSheet) {
   const result = {
@@ -1281,8 +1242,10 @@ function analyzeSlipWithGemini(imageBlob, expectedFee, bookingSheet) {
                  getCleanScriptProperty("GEMINI_APIKEY");
 
   if (!apiKey) {
-    result.debugInfo = "Missing GEMINI_API_KEY";
-    return null;
+    result.status = "❌ ไม่พบคีย์ GEMINI_API_KEY";
+    result.debugInfo = "Missing GEMINI_API_KEY in Script Properties";
+    logError("Gemini Missing API Key", "analyzeSlipWithGemini", result.debugInfo, "ERROR");
+    return result;
   }
 
   try {
@@ -1299,13 +1262,19 @@ function analyzeSlipWithGemini(imageBlob, expectedFee, bookingSheet) {
     const promptText = 
       "คุณคือ AI ตรวจสอบสลิปการโอนเงินของสนามเทนนิส The Grand Slam\n" +
       "หน้าที่ของคุณคืออ่านข้อมูลตัวอักษรและตัวเลขจากภาพสลิปธนาคารไทยนี้อย่างแม่นยำ และตอบกลับเป็น JSON ล้วนเท่านั้น ห้ามใส่คำบรรยายอื่นหรือ markdown code block เด็ดขาด\n\n" +
+      "แนวทางการอ่านตำแหน่งสำคัญในสลิปธนาคารไทย:\n" +
+      "- bank: ชื่อธนาคารของผู้โอน เช่น กสิกรไทย (KBANK), ไทยพาณิชย์ (SCB), กรุงไทย (KTB), กรุงเทพ (BBL), ทหารไทยธนชาต (ttb), กรุงศรี (BAY), ออมสิน (GSB), พร้อมเพย์\n" +
+      "- senderName: ชื่อ-นามสกุล หรือชื่อบัญชีของผู้โอนเงินที่อยู่ข้าง/ใต้คำว่า 'จาก' หรือ 'From' (ห้ามเอาชื่อบัญชีผู้รับ 'เดอะ แกรนด์สแลม' / 'ไปที่' / 'To')\n" +
+      "- amount: ยอดเงินที่โอนสำเร็จ (ดูจาก 'จำนวน', 'จำนวนเงิน', 'Amount') ให้ส่งเป็นตัวเลขล้วน เช่น 250 หรือ 1050.00 ห้ามใส่เครื่องหมายจุลภาคและไม่ต้องใส่หน่วย\n" +
+      "- refNo: เลขที่รายการ / รหัสอ้างอิง ('เลขที่รายการ', 'รหัสอ้างอิง', 'รหัสธุรกรรม', 'Transaction ID', 'Ref ID', 'Ref No.', 'หมายเลขอ้างอิง') หมายเหตุ: หากเป็นสลิปธนาคารกรุงเทพ (BBL) ที่มีทั้ง 'หมายเลขอ้างอิง' 6 หลักและ 'เลขที่รายการ' แบบยาว ให้เลือก 'เลขที่รายการ' แบบยาว\n" +
+      "- transferTime: วันและเวลาที่ทำรายการโอนตามที่ระบุในสลิป (เช่น '23 พ.ย. 69, 21:53', '1 Dec 26, 1:41', หรือใต้คำว่า 'รายการสำเร็จ' / 'วันที่ทำรายการ')\n\n" +
       "โครงสร้าง JSON ที่ต้องการ:\n" +
       "{\n" +
-      '  "bank": "ชื่อธนาคารของผู้โอน เช่น กสิกรไทย, ไทยพาณิชย์, กรุงไทย, กรุงเทพ, ออมสิน, ทหารไทยธนชาต (ttb), กรุงศรี, พร้อมเพย์",\n' +
-      '  "senderName": "ชื่อ-นามสกุล หรือชื่อบัญชีของผู้โอนเงิน (ระบุใต้คำว่า จาก หรือ From ห้ามเอาชื่อผู้รับ)",\n' +
-      '  "amount": ตัวเลขยอดเงินที่โอนสำเร็จ (ระบุใต้คำว่า จำนวน, จำนวนเงิน, หรือ Amount เช่น 250 หรือ 99.00 หรือ 7000 โดยไม่ใส่เครื่องหมายจุลภาคและไม่ต้องใส่หน่วย),\n' +
-      '  "refNo": "หมายเลขอ้างอิง หรือ รหัสอ้างอิง หรือ รหัสธุรกรรม หรือ Transaction ID หรือ Ref ID หรือ Ref No.",\n' +
-      '  "transferTime": "วันและเวลาที่โอนเงินตามที่ระบุในสลิป เช่น วันที่ทำรายการ (เช่น 23 พ.ย. 69, 21:53 น. หรือ 23 Nov 2026 - 21:53)"\n' +
+      '  "bank": "...",\n' +
+      '  "senderName": "...",\n' +
+      '  "amount": 0,\n' +
+      '  "refNo": "...",\n' +
+      '  "transferTime": "..."\n' +
       "}";
 
     const payload = {
@@ -1326,15 +1295,16 @@ function analyzeSlipWithGemini(imageBlob, expectedFee, bookingSheet) {
         }
       ],
       generationConfig: {
-        temperature: 0.1,
+        temperature: 0.0,
         responseMimeType: "application/json"
       }
     };
 
     const models = [
-      "gemini-2.0-flash",
-      "gemini-1.5-flash",
-      "gemini-2.0-flash-exp"
+      "gemini-2.5-flash",
+      "gemini-3.1-flash-lite",
+      "gemini-3.6-flash",
+      "gemini-2.0-flash"
     ];
 
     let geminiRawResponse = "";
@@ -1361,11 +1331,15 @@ function analyzeSlipWithGemini(imageBlob, expectedFee, bookingSheet) {
           if (resJson.candidates && resJson.candidates.length > 0 && resJson.candidates[0].content && resJson.candidates[0].content.parts) {
             geminiRawResponse = resJson.candidates[0].content.parts[0].text.trim();
             callSuccess = true;
+            result.engine = "Gemini Vision AI";
             result.debugInfo = "Gemini (" + modelName + ")";
             break;
           }
         } else {
           lastError = modelName + " (HTTP " + gCode + "): " + gText.substring(0, 200);
+          if (gCode === 404 || gCode === 429 || gCode === 503) {
+            continue;
+          }
         }
       } catch (callErr) {
         lastError = modelName + " Error: " + callErr.toString();
@@ -1373,18 +1347,33 @@ function analyzeSlipWithGemini(imageBlob, expectedFee, bookingSheet) {
     }
 
     if (!callSuccess || !geminiRawResponse) {
-      result.debugInfo = lastError;
-      return null;
+      result.status = "❌ Gemini Vision AI ขัดข้อง";
+      result.debugInfo = lastError || "Empty response from Gemini Vision";
+      logError("Gemini Vision All Models Failed", "analyzeSlipWithGemini", result.debugInfo, "ERROR");
+      return result;
     }
 
     let cleanJson = geminiRawResponse.replace(/```json/gi, "").replace(/```/g, "").trim();
-    const parsedData = JSON.parse(cleanJson);
+    let parsedData = JSON.parse(cleanJson);
+    if (Array.isArray(parsedData)) {
+      parsedData = parsedData[0] || {};
+    }
 
-    result.bank = String(parsedData.bank || "-").trim();
-    result.senderName = String(parsedData.senderName || "-").trim();
-    result.amount = parseFloat(parsedData.amount) || 0;
-    result.refNo = String(parsedData.refNo || "-").trim();
-    result.transferTime = String(parsedData.transferTime || "-").trim();
+    const cleanField = function(val) {
+      const s = String(val === undefined || val === null ? "" : val).trim();
+      if (!s || /^null$/i.test(s) || /^undefined$/i.test(s) || /^n\/a$/i.test(s)) return "-";
+      return s;
+    };
+
+    const rawAmountStr = String(parsedData.amount !== undefined && parsedData.amount !== null ? parsedData.amount : "0")
+      .replace(/,/g, "")
+      .replace(/[^\d.]/g, "");
+
+    result.bank = cleanField(parsedData.bank);
+    result.senderName = cleanField(parsedData.senderName);
+    result.amount = parseFloat(rawAmountStr) || 0;
+    result.refNo = cleanField(parsedData.refNo);
+    result.transferTime = cleanField(parsedData.transferTime);
 
     validateSlipAmount(result, expectedFee);
     checkDuplicateSlipRef(result, bookingSheet);
@@ -1392,8 +1381,10 @@ function analyzeSlipWithGemini(imageBlob, expectedFee, bookingSheet) {
     return result;
 
   } catch (err) {
+    result.status = "❌ อ่านผลลัพธ์จากสลิปไม่สำเร็จ";
     result.debugInfo = "Gemini Exception: " + err.toString();
-    return null;
+    logError("Gemini Slip Parse Error", "analyzeSlipWithGemini", result.debugInfo, "ERROR");
+    return result;
   }
 }
 
