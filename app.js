@@ -4189,24 +4189,24 @@ function renderBookingsTable() {
       `;
     } else {
       const normalButtons = isPast ? `
-        <span class="badge" style="background: rgba(0, 230, 118, 0.15); color: #00e676; border: 1px solid rgba(0, 230, 118, 0.3); padding: 0.35rem 0.75rem; border-radius: 6px; font-weight: 600; font-size: 0.85rem; display: inline-flex; align-items: center; gap: 0.25rem;">
+        <span class="badge" style="background: rgba(0, 230, 118, 0.15); color: #00e676; border: 1px solid rgba(0, 230, 118, 0.3); padding: 0.28rem 0.55rem; border-radius: 6px; font-weight: 600; font-size: 0.75rem; display: inline-flex; align-items: center; gap: 0.25rem; white-space: nowrap;">
           <i class="fa-solid fa-circle-check"></i> ${state.language === 'th' ? 'สำเร็จ' : 'Completed'}
         </span>
       ` : `
-        <button class="btn-reschedule" style="padding: 0.35rem 0.6rem; font-size: 0.8rem; background: var(--accent-color); color: #000; border: none; border-radius: 6px; cursor: pointer; font-weight: 600; display: inline-flex; align-items: center; gap: 0.25rem; transition: opacity 0.2s;">
+        <button class="btn-reschedule" style="padding: 0.28rem 0.48rem; font-size: 0.74rem; background: var(--accent-color); color: #000; border: none; border-radius: 6px; cursor: pointer; font-weight: 600; display: inline-flex; align-items: center; gap: 0.22rem; white-space: nowrap; transition: opacity 0.2s;">
           <i class="fa-regular fa-clock"></i> ${state.language === 'th' ? 'เลื่อนเวลา' : 'Reschedule'}
         </button>
-        <button class="btn-danger-sm" data-cancel-id="${booking.id}">
+        <button class="btn-danger-sm" data-cancel-id="${booking.id}" style="padding: 0.28rem 0.48rem; font-size: 0.74rem; display: inline-flex; align-items: center; gap: 0.22rem; white-space: nowrap;">
           <i class="fa-regular fa-trash-can"></i> ${translations[state.language].btnCancelBooking}
         </button>
       `;
 
       actionCellHTML = `
         ${normalButtons}
-        <button class="btn-rainout-sm" data-rain-id="${booking.id}" style="padding: 0.35rem 0.6rem; font-size: 0.8rem; background: rgba(59, 130, 246, 0.15); color: #60a5fa; border: 1px solid rgba(59, 130, 246, 0.35); border-radius: 6px; cursor: pointer; font-weight: 600; display: inline-flex; align-items: center; gap: 0.25rem; transition: all 0.2s;" title="${state.language === 'th' ? 'ระบุว่าฝนตกเพื่อหักลบรายได้' : 'Mark as Rainout'}">
+        <button class="btn-rainout-sm" data-rain-id="${booking.id}" style="padding: 0.28rem 0.48rem; font-size: 0.74rem; background: rgba(59, 130, 246, 0.15); color: #60a5fa; border: 1px solid rgba(59, 130, 246, 0.35); border-radius: 6px; cursor: pointer; font-weight: 600; display: inline-flex; align-items: center; gap: 0.22rem; white-space: nowrap; transition: all 0.2s;" title="${state.language === 'th' ? 'ระบุว่าฝนตกเพื่อหักลบรายได้' : 'Mark as Rainout'}">
           <i class="fa-solid fa-cloud-rain"></i> ${state.language === 'th' ? 'ฝนตก' : 'Rainout'}
         </button>
-        <button class="btn-suspended-sm" data-suspended-id="${booking.id}" style="padding: 0.35rem 0.6rem; font-size: 0.8rem; background: rgba(245, 158, 11, 0.15); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.35); border-radius: 6px; cursor: pointer; font-weight: 600; display: inline-flex; align-items: center; gap: 0.25rem; transition: all 0.2s;" title="${state.language === 'th' ? 'ระบุว่างดให้บริการเพื่อหักลบรายได้' : 'Mark as Closed / Suspended'}">
+        <button class="btn-suspended-sm" data-suspended-id="${booking.id}" style="padding: 0.28rem 0.48rem; font-size: 0.74rem; background: rgba(245, 158, 11, 0.15); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.35); border-radius: 6px; cursor: pointer; font-weight: 600; display: inline-flex; align-items: center; gap: 0.22rem; white-space: nowrap; transition: all 0.2s;" title="${state.language === 'th' ? 'ระบุว่างดให้บริการเพื่อหักลบรายได้' : 'Mark as Closed / Suspended'}">
           <i class="fa-solid fa-ban"></i> ${state.language === 'th' ? 'งดให้บริการ' : 'Closed'}
         </button>
       `;
@@ -4214,7 +4214,7 @@ function renderBookingsTable() {
 
     row.innerHTML = `
       <td style="font-weight: 500;">${formattedDate}</td>
-      <td class="text-accent" style="font-weight: 600;">${booking.slot}</td>
+      <td class="text-accent" style="font-weight: 600; white-space: nowrap;">${booking.slot}</td>
       <td>
         <div style="font-weight: 600; color: var(--text-primary); display: flex; align-items: center; gap: 0.35rem;">
           <span>${booking.name}</span>
@@ -4245,7 +4245,7 @@ function renderBookingsTable() {
         <input type="text" class="form-control customer-booking-note text-accent" 
                data-booking-id="${booking.id}" 
                value="${booking.customerNotes || ''}" 
-               style="width: 130px; font-size: 0.85rem; padding: 0.25rem 0.5rem; background: rgba(0,0,0,0.1); border: 1px dashed var(--panel-border); border-radius: 4px; color: var(--accent-color);" 
+               style="width: 115px; font-size: 0.82rem; padding: 0.25rem 0.45rem; background: rgba(0,0,0,0.1); border: 1px dashed var(--panel-border); border-radius: 4px; color: var(--accent-color);" 
                placeholder="ไม่มีโน้ต"
                title="${booking.customerNotes || 'ไม่มีโน้ตจากลูกค้า'}">
       </td>
@@ -4253,11 +4253,13 @@ function renderBookingsTable() {
         <input type="text" class="form-control admin-booking-note" 
                data-booking-id="${booking.id}" 
                value="${booking.adminNotes || ''}" 
-               style="width: 130px; font-size: 0.85rem; padding: 0.25rem 0.5rem; background: rgba(0,0,0,0.1); border: 1px dashed var(--panel-border); border-radius: 4px; color: var(--text-primary);" 
+               style="width: 115px; font-size: 0.82rem; padding: 0.25rem 0.45rem; background: rgba(0,0,0,0.1); border: 1px dashed var(--panel-border); border-radius: 4px; color: var(--text-primary);" 
                placeholder="จดโน้ต...">
       </td>
-      <td style="display: flex; gap: 0.5rem; align-items: center; min-height: 55px;">
-        ${actionCellHTML}
+      <td style="vertical-align: middle;">
+        <div style="display: flex; flex-wrap: wrap; gap: 0.35rem; align-items: center; min-width: 175px; max-width: 195px;">
+          ${actionCellHTML}
+        </div>
       </td>
     `;
 
